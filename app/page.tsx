@@ -176,7 +176,7 @@ export default function Home() {
             </Link>
             <p>
               Map data © OpenStreetMap contributors. Maps © Mapbox. Search by
-              Photon.
+              Photon and Mapbox.
             </p>
           </div>
         </div>

@@ -1,7 +1,7 @@
 import { ModelError } from "@/lib/ai/openrouter";
 import { generateItinerary } from "@/lib/ai/planner";
 import { locateItinerary } from "@/lib/geo/locate-itinerary";
-import { PhotonError } from "@/lib/geo/photon";
+import { PlaceSearchError } from "@/lib/geo/search";
 import { rateLimit } from "@/lib/rate-limit";
 import { planRequestSchema, type PlanEvent } from "@/lib/trip";
 
@@ -58,7 +58,7 @@ export async function POST(request: Request) {
 
         send({ type: "trip", trip: { itinerary, locations, model } });
       } catch (error) {
-        if (error instanceof ModelError || error instanceof PhotonError) {
+        if (error instanceof ModelError || error instanceof PlaceSearchError) {
           send({ type: "error", message: error.message });
         } else {
           console.error("Plan request failed", error);

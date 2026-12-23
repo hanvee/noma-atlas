@@ -2,7 +2,7 @@ import "server-only";
 import type { Itinerary } from "@/lib/itinerary";
 import type { Place } from "@/lib/places";
 import { straightLineKm, type StopLocation } from "@/lib/trip";
-import { PhotonError, searchPhoton } from "./photon";
+import { PlaceSearchError, searchPlaces } from "./search";
 
 const MAX_KM_FROM_CITY = 75;
 const CONCURRENCY = 2;
@@ -46,7 +46,7 @@ function cityKey(ref: { city?: string; country?: string }) {
 }
 
 /**
- * Geocodes every activity in the itinerary with Photon. The model only names places;
+ * Geocodes every activity in the itinerary. The model only names places;
  * coordinates always come from the geocoder. Activities with a known city are searched
  * near that city and rejected if the match is too far away.
  */
@@ -56,12 +56,12 @@ export async function locateItinerary(
   let attempts = 0;
   let failures = 0;
 
-  async function search(query: Parameters<typeof searchPhoton>[0]) {
+  async function search(query: Parameters<typeof searchPlaces>[0]) {
     attempts += 1;
     try {
-      return await searchPhoton(query);
+      return (await searchPlaces(query)).places;
     } catch (error) {
-      if (!(error instanceof PhotonError)) throw error;
+      if (!(error instanceof PlaceSearchError)) throw error;
       failures += 1;
       return [];
     }
@@ -111,7 +111,7 @@ export async function locateItinerary(
   const located = await mapLimit(flat, CONCURRENCY, locate);
 
   if (attempts > 0 && failures === attempts) {
-    throw new PhotonError("The place search service is unavailable right now.", 502);
+    throw new PlaceSearchError("The place search service is unavailable right now.", 502);
   }
 
   let offset = 0;

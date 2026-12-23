@@ -1,6 +1,7 @@
 import { cacheLife } from "next/cache";
 import { z } from "zod";
 import type { Place } from "@/lib/places";
+import { PlaceSearchError, type PlaceQuery } from "./query";
 
 const PHOTON_URL = "https://photon.komoot.io/api/";
 const USER_AGENT = "NomaAtlas/0.1 (+https://github.com/hanvee/noma-atlas)";
@@ -29,23 +30,6 @@ const photonSchema = z.object({
 
 type PhotonFeature = z.infer<typeof photonSchema>["features"][number];
 
-export class PhotonError extends Error {
-  constructor(
-    message: string,
-    readonly status: number,
-  ) {
-    super(message);
-  }
-}
-
-export type PhotonQuery = {
-  q: string;
-  lang?: "en" | "de" | "fr";
-  limit?: number;
-  layers?: Array<"country" | "state" | "city">;
-  near?: { lng: number; lat: number };
-};
-
 function toPlace({ geometry, properties: p }: PhotonFeature): Place | null {
   if (!p.name) return null;
   const kind =
@@ -71,7 +55,7 @@ function toPlace({ geometry, properties: p }: PhotonFeature): Place | null {
   };
 }
 
-export async function searchPhoton(query: PhotonQuery): Promise<Place[]> {
+export async function searchPhoton(query: PlaceQuery): Promise<Place[]> {
   try {
     return await cachedSearch(query);
   } catch (error) {
@@ -80,7 +64,7 @@ export async function searchPhoton(query: PhotonQuery): Promise<Place[]> {
       typeof error === "object" && error && "status" in error && typeof error.status === "number"
         ? error.status
         : 502;
-    throw new PhotonError(
+    throw new PlaceSearchError(
       status === 504
         ? "The place search service did not respond."
         : "The place search service is unavailable right now.",
@@ -95,7 +79,7 @@ async function cachedSearch({
   limit = 6,
   layers,
   near,
-}: PhotonQuery): Promise<Place[]> {
+}: PlaceQuery): Promise<Place[]> {
   "use cache";
   cacheLife("days");
 
@@ -118,11 +102,11 @@ async function cachedSearch({
       signal: AbortSignal.timeout(6000),
     });
   } catch {
-    throw new PhotonError("The place search service did not respond.", 504);
+    throw new PlaceSearchError("The place search service did not respond.", 504);
   }
 
   if (!upstream.ok) {
-    throw new PhotonError(
+    throw new PlaceSearchError(
       "The place search service returned an error.",
       upstream.status === 429 ? 429 : 502,
     );
@@ -130,7 +114,7 @@ async function cachedSearch({
 
   const parsed = photonSchema.safeParse(await upstream.json());
   if (!parsed.success) {
-    throw new PhotonError(
+    throw new PlaceSearchError(
       "The place search service sent an unexpected response.",
       502,
     );

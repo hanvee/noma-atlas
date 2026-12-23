@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { PhotonError, searchPhoton } from "@/lib/geo/photon";
+import { PlaceSearchError, searchPlaces } from "@/lib/geo/search";
 
 const querySchema = z.object({
   q: z.string().trim().min(2).max(120),
@@ -17,7 +17,7 @@ export async function GET(request: Request) {
   }
 
   try {
-    const places = await searchPhoton({
+    const { places, source } = await searchPlaces({
       q: query.data.q,
       lang: query.data.lang,
       layers: ["country", "state", "city"],
@@ -27,12 +27,14 @@ export async function GET(request: Request) {
       {
         headers: {
           "Cache-Control":
-            "public, max-age=3600, s-maxage=86400, stale-while-revalidate=604800",
+            source === "photon"
+              ? "public, max-age=3600, s-maxage=86400, stale-while-revalidate=604800"
+              : "no-store",
         },
       },
     );
   } catch (error) {
-    if (error instanceof PhotonError) {
+    if (error instanceof PlaceSearchError) {
       return Response.json({ error: error.message }, { status: error.status });
     }
     throw error;

@@ -397,7 +397,7 @@ function TripDetails({
 
       <p className="mt-7 text-compact-control text-steel">
         Distances are straight lines between stops, not road routes. Places from
-        OpenStreetMap via Photon. Written by {trip.model}.
+        Photon (OpenStreetMap) or Mapbox. Written by {trip.model}.
       </p>
     </div>
   );
