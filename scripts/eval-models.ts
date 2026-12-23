@@ -5,7 +5,7 @@ import {
   itineraryJsonSchema,
   itinerarySchema,
   type Itinerary,
-} from "./itinerary-schema.ts";
+} from "../lib/itinerary.ts";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions";

@@ -9,8 +9,8 @@ import { Section } from "@/components/ui/Section";
 
 const plannerSteps = [
   "A day-by-day plan, checked against a strict schema before you see it.",
-  "Each day drawn as its own route, with distance and travel time from a routing service.",
-  "A budget estimate you can push down by asking for cheaper swaps.",
+  "Every stop looked up in OpenStreetMap and pinned in order, one color per day.",
+  "Changes in plain words, like cheaper swaps or a slower second day.",
 ];
 
 export default function Home() {
@@ -110,8 +110,8 @@ export default function Home() {
               </h2>
               <p className="mt-6 text-body">
                 Places are looked up in OpenStreetMap, so a pin lands where the
-                place really is. When the trip planner arrives, the AI picks
-                places by name and the map services decide where they sit.
+                place really is. In the trip planner, the AI picks places by
+                name and the map services decide where they sit.
               </p>
             </Reveal>
             <div className="md:-mr-6 xl:-mr-24">
@@ -123,8 +123,8 @@ export default function Home() {
         <Section tone="mist" id="planner" aria-labelledby="planner-heading">
           <div className="mx-auto max-w-[1024px] px-6">
             <Reveal className="max-w-[720px]">
-              <p className="text-compact-control font-semibold text-launch-orange">
-                In development
+              <p className="font-display text-product-kicker font-semibold">
+                Trip planner
               </p>
               <h2
                 id="planner-heading"
@@ -138,7 +138,7 @@ export default function Home() {
               <Reveal className="md:col-span-7">
                 <MediaFrame className="p-7 md:p-10">
                   <p className="text-body-small text-slate">
-                    A prompt the planner is being built to handle
+                    Try it with a prompt like this
                   </p>
                   <blockquote className="mt-4 font-display text-[24px] leading-[1.25] font-semibold md:text-[28px]">
                     “Find me beautiful destinations in Japan for a 5-day trip
@@ -156,9 +156,7 @@ export default function Home() {
                   ))}
                 </ul>
                 <div className="mt-6">
-                  <ButtonLink href="/explore" variant="outlined">
-                    Try the globe while you wait
-                  </ButtonLink>
+                  <ButtonLink href="/explore#plan">Plan a trip</ButtonLink>
                 </div>
               </Reveal>
             </div>

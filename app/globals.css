@@ -82,3 +82,26 @@
     outline-offset: 3px;
   }
 }
+
+/* Mapbox positions markers with transform, so states here must not use it. */
+.trip-stop {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 9999px;
+  border: 2px solid var(--color-gallery-white);
+  background: var(--stop-color);
+  color: var(--color-gallery-white);
+  font: 600 13px/1 var(--font-sans);
+  font-variant-numeric: tabular-nums;
+  box-shadow: 0 2px 6px rgb(0 0 0 / 0.22);
+  cursor: pointer;
+}
+
+.trip-stop[data-active] {
+  z-index: 1;
+  box-shadow:
+    0 0 0 3px var(--stop-color),
+    0 4px 12px rgb(0 0 0 / 0.3);
+}

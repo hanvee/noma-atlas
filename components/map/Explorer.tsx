@@ -3,10 +3,14 @@
 import dynamic from "next/dynamic";
 import NextLink from "next/link";
 import { useReducedMotion } from "motion/react";
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { Link } from "@/components/ui/Link";
 import type { Place } from "@/lib/places";
+import type { Trip } from "@/lib/trip";
+import { PlannerPanel } from "./PlannerPanel";
 import { SearchBox } from "./SearchBox";
+
+const PLANNER_ID = "trip-planner";
 
 const MapView = dynamic(() => import("./MapView"), { ssr: false });
 
@@ -19,7 +23,24 @@ export function Explorer({ token }: { token: string | undefined }) {
   const [selected, setSelected] = useState<Place | null>(null);
   const [ready, setReady] = useState(false);
   const [mapError, setMapError] = useState<string | null>(null);
+  const [plannerOpen, setPlannerOpen] = useState(false);
+  const [trip, setTrip] = useState<Trip | null>(null);
+  const [focusedStop, setFocusedStop] = useState<string | null>(null);
   const onReady = useCallback(() => setReady(true), []);
+  const onStopSelect = useCallback((key: string) => {
+    setPlannerOpen(true);
+    setFocusedStop(key);
+  }, []);
+  const onTrip = useCallback((next: Trip | null) => {
+    setFocusedStop(null);
+    setTrip(next);
+  }, []);
+
+  useEffect(() => {
+    if (window.location.hash !== "#plan") return;
+    const frame = requestAnimationFrame(() => setPlannerOpen(true));
+    return () => cancelAnimationFrame(frame);
+  }, []);
 
   return (
     <div className="relative h-dvh w-full overflow-hidden bg-studio-mist">
@@ -27,9 +48,13 @@ export function Explorer({ token }: { token: string | undefined }) {
         <MapView
           token={token}
           selected={selected}
+          trip={trip}
+          focusedStop={focusedStop}
+          panelOpen={plannerOpen}
           reducedMotion={reducedMotion}
           onReady={onReady}
           onError={setMapError}
+          onStopSelect={onStopSelect}
         />
       ) : null}
 
@@ -70,17 +95,38 @@ export function Explorer({ token }: { token: string | undefined }) {
           <header className="pointer-events-none absolute inset-x-0 top-0 z-10 flex flex-col gap-3 p-4 md:flex-row md:items-start md:gap-6 md:p-6">
             <NextLink
               href="/"
-              className="pointer-events-auto self-start rounded-nav bg-gallery-white px-5 py-3 font-display text-product-nav-title font-semibold shadow-subtle"
+              className="pointer-events-auto shrink-0 self-start rounded-nav whitespace-nowrap bg-gallery-white px-5 py-3 font-display text-product-nav-title font-semibold shadow-subtle"
             >
               Noma Atlas
             </NextLink>
-            <div className="pointer-events-auto w-full md:max-w-[480px]">
+            <div className="pointer-events-auto flex w-full items-start gap-2 md:max-w-[600px]">
               <h1 className="sr-only">Globe explorer</h1>
-              <SearchBox onSelect={setSelected} />
+              <div className="min-w-0 flex-1">
+                <SearchBox onSelect={setSelected} />
+              </div>
+              <button
+                type="button"
+                aria-expanded={plannerOpen}
+                aria-controls={PLANNER_ID}
+                onClick={() => setPlannerOpen((open) => !open)}
+                className="h-12 shrink-0 rounded-button bg-pricing-blue px-5 text-body font-semibold text-gallery-white shadow-subtle-2 hover:bg-[#0077ed]"
+              >
+                Plan a trip
+              </button>
             </div>
           </header>
 
-          {selected && (
+          <PlannerPanel
+            id={PLANNER_ID}
+            open={plannerOpen}
+            trip={trip}
+            focusedStop={focusedStop}
+            onTrip={onTrip}
+            onFocusStop={setFocusedStop}
+            onClose={() => setPlannerOpen(false)}
+          />
+
+          {selected && !plannerOpen && (
             <section
               aria-live="polite"
               className="absolute bottom-12 left-4 z-10 max-w-[calc(100%-5rem)] rounded-card bg-gallery-white px-6 py-5 shadow-subtle md:left-6"
