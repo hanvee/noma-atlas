@@ -1,0 +1,127 @@
+import {
+  changesResponseSchema,
+  ideasResponseSchema,
+  locateResponseSchema,
+  photoResponseSchema,
+  routesResponseSchema,
+  suggestionEventSchema,
+  type Brief,
+  type Base,
+  type LngLat,
+  type Photo,
+  type Stop,
+  type SuggestionsRequest,
+} from "@/lib/plan/schema";
+import { asDraft, fillDraft, type Draft, type StoredDraft } from "@/lib/plan/draft";
+import type { z } from "zod";
+
+/** Carries a message that can be shown as it is. */
+export class RequestError extends Error {}
+
+const OFFLINE = "Can’t reach Noma Atlas. Check your connection and try again.";
+const ODD = "Something came back that the app couldn’t read. Try again.";
+
+async function post(path: string, body: unknown, signal?: AbortSignal) {
+  let response: Response;
+  try {
+    response = await fetch(path, { method: "POST", body: JSON.stringify(body), signal });
+  } catch (error) {
+    if (signal?.aborted) throw error;
+    throw new RequestError(OFFLINE);
+  }
+  if (!response.ok) {
+    const answer = (await response.json().catch(() => null)) as { error?: string } | null;
+    throw new RequestError(answer?.error ?? "Something went wrong. Try again.");
+  }
+  return response;
+}
+
+async function read<T extends z.ZodType>(response: Response, schema: T): Promise<z.output<T>> {
+  const parsed = schema.safeParse(await response.json().catch(() => null));
+  if (!parsed.success) throw new RequestError(ODD);
+  return parsed.data;
+}
+
+export const messageOf = (error: unknown) =>
+  error instanceof RequestError ? error.message : "Something went wrong. Try again.";
+
+export const fetchIdeas = async (brief: Brief) =>
+  (await read(await post("/api/plan/ideas", { brief }), ideasResponseSchema)).ideas;
+
+export const fetchChanges = async (body: {
+  request: string;
+  brief: Brief;
+  bases: Base[];
+  days: Stop[][];
+}) => read(await post("/api/plan/changes", body), changesResponseSchema);
+
+export const fetchLegs = async (points: LngLat[]) =>
+  (await read(await post("/api/routes", { points }), routesResponseSchema)).legs;
+
+/** Calls `onStop` for every place as soon as it has been found on the map. */
+export async function streamSuggestions(
+  body: SuggestionsRequest,
+  onStop: (stop: Stop) => void,
+  signal: AbortSignal,
+) {
+  const response = await post("/api/plan/suggestions", body, signal);
+  if (!response.body) throw new RequestError(ODD);
+  const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+  let buffer = "";
+  let finished = false;
+  for (;;) {
+    const { value, done } = await reader.read().catch((error: unknown) => {
+      if (signal.aborted) throw error;
+      throw new RequestError(OFFLINE);
+    });
+    if (done) break;
+    buffer += value;
+    const lines = buffer.split("\n");
+    buffer = lines.pop() ?? "";
+    for (const line of lines.filter(Boolean)) {
+      const event = suggestionEventSchema.safeParse(JSON.parse(line));
+      if (!event.success) continue;
+      if (event.data.type === "stop") onStop(event.data.stop);
+      if (event.data.type === "error") throw new RequestError(event.data.message);
+      if (event.data.type === "done") finished = true;
+    }
+  }
+  if (!finished) throw new RequestError("The search stopped early. Try again.");
+}
+
+const photos = new Map<string, Promise<Photo | null>>();
+
+export function fetchPhoto({ id, name, lng, lat }: Stop): Promise<Photo | null> {
+  const known = photos.get(id);
+  if (known) return known;
+  const query = new URLSearchParams({ name, lng: String(lng), lat: String(lat) });
+  const look = async (tries: number): Promise<Photo | null> => {
+    const response = await fetch(`/api/photo?${query}`);
+    if (response.status === 503 && tries > 0) {
+      const wait = Number(response.headers.get("Retry-After")) || 5;
+      await new Promise((done) => setTimeout(done, (wait + Math.random() * 4) * 1000));
+      return look(tries - 1);
+    }
+    return photoResponseSchema.parse(await response.json()).photo;
+  };
+  const request = look(3).catch(() => null);
+  photos.set(id, request);
+  return request;
+}
+
+/** Turns a saved trip back into a usable one, looking up what couldn't be stored. */
+export async function restoreDraft(stored: StoredDraft): Promise<Draft> {
+  const ready = asDraft(stored);
+  if (ready) return ready;
+  const points = await read(
+    await post("/api/plan/locate", {
+      bases: stored.bases.map(({ name, country, lng, lat }) => ({ name, country, lng, lat })),
+      stops: stored.stops
+        .filter((stop) => stop.lng === null)
+        .slice(0, 80)
+        .map(({ id, name, base }) => ({ id, name, base })),
+    }),
+    locateResponseSchema,
+  );
+  return fillDraft(stored, points);
+}

@@ -1,0 +1,151 @@
+import { z } from "zod";
+import { baseSchema, briefSchema, ideaSchema, stopSchema, type Brief, type Stop } from "./schema";
+
+const VERSION = 1;
+const KEY = "noma-atlas-trip";
+
+export const emptyBrief: Brief = {
+  destination: "",
+  days: 3,
+  startDate: "",
+  who: "Two of us",
+  pace: "Balanced",
+  spend: "Mid-range",
+  budget: null,
+  likes: [],
+  note: "",
+};
+
+const arrangementSchema = z.object({
+  days: z.array(z.array(z.string())),
+  spare: z.array(z.string()),
+});
+
+export const draftSchema = z.object({
+  version: z.literal(VERSION),
+  brief: briefSchema,
+  surprise: z.boolean(),
+  bases: z.array(baseSchema),
+  ideas: z.array(ideaSchema),
+  /** The cities the stops below were suggested for. */
+  placesFor: z.string(),
+  /** In the order they were suggested. */
+  stops: z.array(stopSchema),
+  marks: z.record(z.string(), z.enum(["keep", "skip"])),
+  plan: arrangementSchema.nullable(),
+});
+export type Draft = z.infer<typeof draftSchema>;
+
+export function emptyDraft(): Draft {
+  return {
+    version: VERSION,
+    brief: { ...emptyBrief },
+    surprise: false,
+    bases: [],
+    ideas: [],
+    placesFor: "",
+    stops: [],
+    marks: {},
+    plan: null,
+  };
+}
+
+// Mapbox search results may be shown but not stored, so their coordinates are left out and looked up again.
+const isMapbox = (item: { id: string }) => item.id.startsWith("mapbox:");
+const maybePoint = { lng: z.number().nullable(), lat: z.number().nullable() };
+const storedStop = stopSchema.extend(maybePoint);
+const storedBase = baseSchema.extend(maybePoint);
+const storedSchema = draftSchema.extend({
+  stops: z.array(storedStop),
+  bases: z.array(storedBase),
+});
+const blank = <T extends { id: string }>(item: T) =>
+  isMapbox(item) ? { ...item, lng: null, lat: null } : item;
+
+export function serialize(draft: Draft): string {
+  return JSON.stringify({
+    ...draft,
+    bases: draft.bases.map(blank),
+    ideas: draft.ideas.filter((idea) => !idea.bases.some(isMapbox)),
+    stops: draft.stops.map(blank),
+  });
+}
+
+/** A saved trip as read from storage. Some coordinates may have to be looked up again. */
+export type StoredDraft = z.infer<typeof storedSchema>;
+
+export function deserialize(text: string | null): StoredDraft | null {
+  if (!text) return null;
+  let value: unknown;
+  try {
+    value = JSON.parse(text);
+  } catch {
+    return null;
+  }
+  const parsed = storedSchema.safeParse(value);
+  return parsed.success ? parsed.data : null;
+}
+
+const hasPoint = <T extends { lng: number | null; lat: number | null }>(
+  item: T,
+): item is T & { lng: number; lat: number } => item.lng !== null && item.lat !== null;
+
+/** The saved trip if nothing needs looking up, otherwise null. */
+export function asDraft(stored: StoredDraft): Draft | null {
+  const { bases, stops } = stored;
+  return bases.every(hasPoint) && stops.every(hasPoint)
+    ? { ...stored, bases: bases as Draft["bases"], stops: stops as Draft["stops"] }
+    : null;
+}
+
+/** Fills in looked-up coordinates. Places that couldn't be found again are left out. */
+export function fillDraft(
+  stored: StoredDraft,
+  points: {
+    bases: Array<{ lng: number; lat: number } | null>;
+    stops: Array<{ id: string; lng: number; lat: number }>;
+  },
+): Draft {
+  const found = new Map(points.stops.map(({ id, lng, lat }) => [id, { lng, lat }]));
+  const bases = stored.bases.map((base, i) => ({
+    ...base,
+    ...(hasPoint(base) ? {} : points.bases[i]),
+  }));
+  const stops = stored.stops.map((stop) => ({
+    ...stop,
+    ...(hasPoint(stop) ? {} : found.get(stop.id)),
+  }));
+  const located = stops.filter(hasPoint) as Stop[];
+  const ids = new Set(located.map((stop) => stop.id));
+  const known = (list: string[]) => list.filter((id) => ids.has(id));
+  return {
+    ...stored,
+    bases: bases.every(hasPoint) ? (bases as Draft["bases"]) : [],
+    stops: located,
+    plan: stored.plan && { days: stored.plan.days.map(known), spare: known(stored.plan.spare) },
+  };
+}
+
+export function loadDraft(): StoredDraft | null {
+  try {
+    return deserialize(localStorage.getItem(KEY));
+  } catch {
+    return null;
+  }
+}
+
+export function saveDraft(draft: Draft) {
+  try {
+    localStorage.setItem(KEY, serialize(draft));
+  } catch {
+    // Private windows may refuse storage. The trip still works until the tab closes.
+  }
+}
+
+export function clearDraft() {
+  try {
+    localStorage.removeItem(KEY);
+  } catch {
+    // Nothing to clear.
+  }
+}

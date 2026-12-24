@@ -20,7 +20,7 @@ for (let i = 0; i < SAMPLES; i++) {
   const y = 1 - (i / (SAMPLES - 1)) * 2;
   const theta = goldenAngle * i;
   const lat = (Math.asin(y) * 180) / Math.PI;
-  const lng = ((((theta * 180) / Math.PI) % 360) + 540) % 360 - 180;
+  const lng = (((((theta * 180) / Math.PI) % 360) + 540) % 360) - 180;
   if (lat < -60) continue;
   if (geoContains(land, [lng, lat])) {
     dots.push(Math.round(lat * 100) / 100, Math.round(lng * 100) / 100);

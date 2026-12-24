@@ -1,15 +1,18 @@
+/**
+ * Compares models on the request the planner depends on most: suggesting places.
+ * Run `npm run eval`, or `npm run eval:dry` to check the script without calling a model.
+ */
 import { mkdir, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import {
-  itineraryJsonSchema,
-  itinerarySchema,
-  type Itinerary,
-} from "../lib/itinerary.ts";
+import { z } from "zod";
+import { objectReader } from "../lib/ai/partial.ts";
+import { placeListShape, placesPrompt, readPlace } from "../lib/ai/prompts.ts";
+import type { Base, Brief } from "../lib/plan/schema.ts";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions";
-const MODELS_URL = "https://openrouter.ai/api/v1/models";
+const COUNT = 18;
 
 const DEFAULT_MODELS = [
   "particle-ai/particle-1:free",
@@ -19,434 +22,154 @@ const DEFAULT_MODELS = [
   "deepseek/deepseek-v4.1-flash-1214",
 ];
 
-const PROMPTS = [
+const brief = (patch: Partial<Brief>): Brief => ({
+  destination: "",
+  days: 3,
+  startDate: "",
+  who: "Two of us",
+  pace: "Balanced",
+  spend: "Mid-range",
+  budget: null,
+  likes: [],
+  note: "",
+  ...patch,
+});
+const base = (name: string, country: string, days: number): Base => ({
+  id: name,
+  name,
+  country,
+  days,
+  lng: 0,
+  lat: 0,
+});
+
+const TRIPS: Array<{ id: string; brief: Brief; bases: Base[] }> = [
   {
-    id: "japan-budget",
-    text: "Find me beautiful destinations in Japan for a 5-day trip with a budget of $700. I love architecture, technology, and unique experiences.",
+    id: "kyoto-vegetarian",
+    brief: brief({
+      destination: "Kyoto",
+      likes: ["Food", "Quiet places"],
+      note: "We don’t eat meat",
+    }),
+    bases: [base("Kyoto", "Japan", 3)],
   },
   {
-    id: "tokyo-five",
-    text: "Plan a 5-day trip to Tokyo.",
+    id: "lisbon-sintra",
+    brief: brief({ destination: "Portugal", days: 4, who: "Family", spend: "Low", budget: 150 }),
+    bases: [base("Lisbon", "Portugal", 3), base("Sintra", "Portugal", 1)],
   },
   {
-    id: "europe-affordable",
-    text: "Find affordable destinations in Europe.",
+    id: "zurich-design",
+    brief: brief({
+      destination: "Zurich",
+      days: 2,
+      who: "Just me",
+      likes: ["Design", "Technology"],
+    }),
+    bases: [base("Zurich", "Switzerland", 2)],
   },
-  {
-    id: "switzerland-three",
-    text: "Create a 3-day itinerary around Switzerland.",
-  },
-  {
-    id: "relax-nature",
-    text: "I want a relaxing trip with beautiful nature.",
-  },
-] as const;
+];
 
-const SYSTEM_PROMPT = `You are the trip planner for Noma Atlas.
-Return a structured itinerary. Use place names only. Do not invent coordinates, distances, or travel durations.
-Call geocodePlace for every destination and every activity place before you finish.
-Keep estimated costs in USD. Prefer real, well-known places.`;
-
-type ChatMessage = {
-  role: "system" | "user" | "assistant" | "tool";
-  content?: string | null;
-  tool_calls?: ToolCall[];
-  tool_call_id?: string;
-};
-
-type ToolCall = {
-  id: string;
-  type: "function";
-  function: { name: string; arguments: string };
-};
-
-type ModelPrice = { prompt: number; completion: number };
-
-type PromptResult = {
-  promptId: string;
-  ok: boolean;
-  schemaPass: boolean;
-  usedGeocodeTool: boolean;
-  latencyMs: number;
-  promptTokens: number;
-  completionTokens: number;
-  costUsd: number;
+type Result = {
+  trip: string;
+  places: number;
+  meals: number;
+  firstMs: number;
+  totalMs: number;
   error?: string;
 };
 
-type ModelResult = {
-  model: string;
-  prompts: PromptResult[];
-  schemaPassRate: number;
-  toolUseRate: number;
-  avgLatencyMs: number;
-  totalCostUsd: number;
-};
-
-const geocodeTool = {
-  type: "function" as const,
-  function: {
-    name: "geocodePlace",
-    description:
-      "Resolve a place name to a verified location. Call this for every place you include.",
-    parameters: {
-      type: "object",
-      additionalProperties: false,
-      required: ["name"],
-      properties: {
-        name: { type: "string" },
-        city: { type: "string" },
-        country: { type: "string" },
-      },
-    },
-  },
-};
-
-function parseArgs(argv: string[]) {
-  const dryRun = argv.includes("--dry-run");
-  const modelsFlag = argv.find((arg) => arg.startsWith("--models="));
-  const models = modelsFlag
-    ? modelsFlag.slice("--models=".length).split(",").filter(Boolean)
-    : DEFAULT_MODELS;
-  return { dryRun, models };
-}
-
-function fixtureGeocode(args: { name: string; city?: string; country?: string }) {
-  return {
-    query: args,
-    matchedName: args.name,
-    city: args.city ?? null,
-    country: args.country ?? null,
-    source: "eval-fixture",
-    note: "Coordinates are withheld in this eval. The application geocoder supplies them.",
-  };
-}
-
-function extractJson(text: string): unknown {
-  const trimmed = text.trim();
-  const fenced = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/);
-  const candidate = fenced ? fenced[1].trim() : trimmed;
-  return JSON.parse(candidate);
-}
-
-function validateItinerary(value: unknown): Itinerary | null {
-  const parsed = itinerarySchema.safeParse(value);
-  return parsed.success ? parsed.data : null;
-}
-
-async function loadCatalog(): Promise<{
-  prices: Map<string, ModelPrice>;
-  expirations: Map<string, string>;
-}> {
-  const response = await fetch(MODELS_URL);
-  if (!response.ok) {
-    throw new Error(`Failed to load OpenRouter models: ${response.status}`);
-  }
-  const body = (await response.json()) as {
-    data: Array<{
-      id: string;
-      expiration_date?: string | null;
-      pricing: { prompt: string; completion: string };
-    }>;
-  };
-  const prices = new Map<string, ModelPrice>();
-  const expirations = new Map<string, string>();
-  for (const model of body.data) {
-    prices.set(model.id, {
-      prompt: Number(model.pricing.prompt),
-      completion: Number(model.pricing.completion),
-    });
-    if (model.expiration_date) {
-      expirations.set(model.id, model.expiration_date);
-    }
-  }
-  return { prices, expirations };
-}
-
-async function chat(params: {
-  apiKey: string;
-  model: string;
-  messages: ChatMessage[];
-  useStructuredOutput: boolean;
-}) {
-  const payload: Record<string, unknown> = {
-    model: params.model,
-    messages: params.messages,
-    tools: [geocodeTool],
-    tool_choice: "auto",
-    provider: { require_parameters: true },
-  };
-  if (params.useStructuredOutput) {
-    payload.response_format = {
-      type: "json_schema",
-      json_schema: itineraryJsonSchema,
-    };
-  }
-
+async function run(apiKey: string, model: string, trip: (typeof TRIPS)[number]): Promise<Result> {
+  const { system, user } = placesPrompt({ ...trip, count: COUNT, exclude: [], liked: [] });
+  const schema: Record<string, unknown> = z.toJSONSchema(placeListShape);
+  delete schema.$schema;
   const started = Date.now();
-  const response = await fetch(OPENROUTER_URL, {
-    method: "POST",
-    headers: {
-      Authorization: `Bearer ${params.apiKey}`,
-      "Content-Type": "application/json",
-      "HTTP-Referer": "https://noma-atlas.local",
-      "X-Title": "Noma Atlas model eval",
-    },
-    body: JSON.stringify(payload),
-  });
-  const latencyMs = Date.now() - started;
-  const body = (await response.json()) as {
-    error?: { message?: string };
-    choices?: Array<{ message?: ChatMessage }>;
-    usage?: { prompt_tokens?: number; completion_tokens?: number };
-  };
-  if (!response.ok) {
-    throw new Error(body.error?.message ?? `HTTP ${response.status}`);
-  }
-  return { body, latencyMs };
-}
-
-async function runPrompt(params: {
-  apiKey: string;
-  model: string;
-  promptId: string;
-  promptText: string;
-  price: ModelPrice;
-}): Promise<PromptResult> {
-  const messages: ChatMessage[] = [
-    { role: "system", content: SYSTEM_PROMPT },
-    { role: "user", content: params.promptText },
-  ];
-  let usedGeocodeTool = false;
-  let promptTokens = 0;
-  let completionTokens = 0;
-  let latencyMs = 0;
-  let lastText = "";
-
+  const result: Result = { trip: trip.id, places: 0, meals: 0, firstMs: 0, totalMs: 0 };
   try {
-    for (let step = 0; step < 6; step += 1) {
-      const { body, latencyMs: stepLatency } = await chat({
-        apiKey: params.apiKey,
-        model: params.model,
-        messages,
-        useStructuredOutput: usedGeocodeTool || step === 5,
-      });
-      latencyMs += stepLatency;
-      promptTokens += body.usage?.prompt_tokens ?? 0;
-      completionTokens += body.usage?.completion_tokens ?? 0;
-
-      const message = body.choices?.[0]?.message;
-      if (!message) {
-        throw new Error("Empty model response");
-      }
-
-      if (message.tool_calls?.length) {
-        messages.push({
-          role: "assistant",
-          content: message.content ?? null,
-          tool_calls: message.tool_calls,
-        });
-        for (const call of message.tool_calls) {
-          if (call.function.name === "geocodePlace") {
-            usedGeocodeTool = true;
-          }
-          let args: { name: string; city?: string; country?: string } = {
-            name: "",
-          };
-          try {
-            args = JSON.parse(call.function.arguments) as typeof args;
-          } catch {
-            args = { name: call.function.arguments };
-          }
-          messages.push({
-            role: "tool",
-            tool_call_id: call.id,
-            content: JSON.stringify(fixtureGeocode(args)),
-          });
-        }
-        continue;
-      }
-
-      lastText = message.content ?? "";
-      break;
-    }
-
-    const itinerary = validateItinerary(extractJson(lastText));
-    const costUsd =
-      promptTokens * params.price.prompt +
-      completionTokens * params.price.completion;
-
-    return {
-      promptId: params.promptId,
-      ok: Boolean(itinerary) && usedGeocodeTool,
-      schemaPass: Boolean(itinerary),
-      usedGeocodeTool,
-      latencyMs,
-      promptTokens,
-      completionTokens,
-      costUsd,
-      error: itinerary ? undefined : "Schema validation failed",
-    };
-  } catch (error) {
-    return {
-      promptId: params.promptId,
-      ok: false,
-      schemaPass: false,
-      usedGeocodeTool,
-      latencyMs,
-      promptTokens,
-      completionTokens,
-      costUsd:
-        promptTokens * params.price.prompt +
-        completionTokens * params.price.completion,
-      error: error instanceof Error ? error.message : String(error),
-    };
-  }
-}
-
-function summarize(model: string, prompts: PromptResult[]): ModelResult {
-  const schemaPasses = prompts.filter((item) => item.schemaPass).length;
-  const toolUses = prompts.filter((item) => item.usedGeocodeTool).length;
-  const avgLatencyMs =
-    prompts.reduce((sum, item) => sum + item.latencyMs, 0) / prompts.length;
-  const totalCostUsd = prompts.reduce((sum, item) => sum + item.costUsd, 0);
-  return {
-    model,
-    prompts,
-    schemaPassRate: schemaPasses / prompts.length,
-    toolUseRate: toolUses / prompts.length,
-    avgLatencyMs,
-    totalCostUsd,
-  };
-}
-
-function printTable(results: ModelResult[]) {
-  const header = [
-    "model".padEnd(42),
-    "schema".padStart(8),
-    "tools".padStart(8),
-    "latency".padStart(10),
-    "cost".padStart(10),
-  ].join(" ");
-  console.log(header);
-  console.log("-".repeat(header.length));
-  for (const result of results) {
-    console.log(
-      [
-        result.model.padEnd(42),
-        `${Math.round(result.schemaPassRate * 100)}%`.padStart(8),
-        `${Math.round(result.toolUseRate * 100)}%`.padStart(8),
-        `${Math.round(result.avgLatencyMs)}ms`.padStart(10),
-        `$${result.totalCostUsd.toFixed(4)}`.padStart(10),
-      ].join(" "),
-    );
-    for (const prompt of result.prompts) {
-      if (!prompt.ok) {
-        console.log(`  - ${prompt.promptId}: ${prompt.error ?? "failed"}`);
-      }
-    }
-  }
-}
-
-function runDryRun() {
-  const sample: Itinerary = {
-    title: "Tokyo architecture and technology",
-    summary: "Five days across Tokyo and nearby cities, kept near $700.",
-    currency: "USD",
-    estimatedBudgetUsd: 700,
-    destinations: [
-      { name: "Tokyo", country: "Japan" },
-      { name: "Yokohama", city: "Yokohama", country: "Japan" },
-    ],
-    days: [
-      {
-        day: 1,
-        title: "Central Tokyo",
-        activities: [
-          {
-            title: "Walk the Imperial Palace East Gardens",
-            place: { name: "Imperial Palace East Gardens", city: "Tokyo" },
-            category: "sight",
-            estimatedCostUsd: 0,
-          },
+    const response = await fetch(OPENROUTER_URL, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
+      body: JSON.stringify({
+        model,
+        stream: true,
+        messages: [
+          { role: "system", content: system },
+          { role: "user", content: user },
         ],
-      },
-    ],
-  };
-  const parsed = itinerarySchema.safeParse(sample);
-  if (!parsed.success) {
-    console.error(parsed.error.flatten());
-    process.exit(1);
+        response_format: {
+          type: "json_schema",
+          json_schema: { name: "places", strict: true, schema },
+        },
+        provider: { require_parameters: true },
+      }),
+      signal: AbortSignal.timeout(120_000),
+    });
+    if (!response.ok || !response.body) throw new Error(`HTTP ${response.status}`);
+    const reader = objectReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+    for await (const chunk of response.body as unknown as AsyncIterable<Uint8Array>) {
+      buffer += decoder.decode(chunk, { stream: true });
+      const lines = buffer.split("\n");
+      buffer = lines.pop() ?? "";
+      for (const line of lines) {
+        const data = line.startsWith("data:") ? line.slice(5).trim() : "";
+        if (!data || data === "[DONE]") continue;
+        const event = JSON.parse(data) as { choices?: Array<{ delta?: { content?: string } }> };
+        for (const item of reader.push(event.choices?.[0]?.delta?.content ?? "")) {
+          const place = readPlace.safeParse(item).data;
+          if (!place) continue;
+          result.places += 1;
+          if (place.category === "food") result.meals += 1;
+          result.firstMs ||= Date.now() - started;
+        }
+      }
+    }
+  } catch (error) {
+    result.error = error instanceof Error ? error.message : String(error);
   }
-  const invalid = itinerarySchema.safeParse({
-    ...sample,
-    destinations: [{ name: "Tokyo", lat: 35.6, lng: 139.7 }],
-  });
-  if (invalid.success) {
-    console.error("Schema accepted coordinates. It must reject them.");
-    process.exit(1);
-  }
-  console.log("Dry run passed.");
-  console.log(`Prompts: ${PROMPTS.map((prompt) => prompt.id).join(", ")}`);
-  console.log(`Default models: ${DEFAULT_MODELS.join(", ")}`);
-  console.log("Set OPENROUTER_API_KEY and run npm run eval for live scores.");
+  result.totalMs = Date.now() - started;
+  return result;
 }
 
 async function main() {
-  const { dryRun, models } = parseArgs(process.argv.slice(2));
-  if (dryRun) {
-    runDryRun();
+  const args = process.argv.slice(2);
+  const chosen = args.find((arg) => arg.startsWith("--models="))?.slice("--models=".length);
+  const models = chosen ? chosen.split(",").filter(Boolean) : DEFAULT_MODELS;
+
+  if (args.includes("--dry-run")) {
+    const prompt = placesPrompt({ ...TRIPS[1], count: COUNT, exclude: [], liked: [] });
+    const [item] = objectReader().push(
+      '{"places":[{"name":"Miradouro","category":"view","minutes":"40"}',
+    );
+    const place = readPlace.parse(item);
+    if (!prompt.user.includes("Sintra") || place.category !== "sight" || place.minutes !== 40) {
+      throw new Error("The prompt or the reader no longer works as the app expects.");
+    }
+    console.log(`Dry run passed. Trips: ${TRIPS.map((trip) => trip.id).join(", ")}`);
     return;
   }
 
   const apiKey = process.env.OPENROUTER_API_KEY;
   if (!apiKey) {
-    console.error(
-      "OPENROUTER_API_KEY is not set. Run npm run eval:dry to check the schema, or export a key and rerun npm run eval.",
-    );
+    console.error("OPENROUTER_API_KEY is not set. Try npm run eval:dry, or export a key first.");
     process.exit(2);
   }
-
-  const { prices, expirations } = await loadCatalog();
-  const results: ModelResult[] = [];
-
+  const results: Record<string, Result[]> = {};
   for (const model of models) {
-    const expiration = expirations.get(model);
-    if (expiration) {
-      console.error(`Warning: ${model} expires on ${expiration}`);
-    }
-    const price = prices.get(model) ?? { prompt: 0, completion: 0 };
-    const promptResults: PromptResult[] = [];
-    for (const prompt of PROMPTS) {
-      process.stderr.write(`Evaluating ${model} / ${prompt.id}\n`);
-      promptResults.push(
-        await runPrompt({
-          apiKey,
-          model,
-          promptId: prompt.id,
-          promptText: prompt.text,
-          price,
-        }),
+    results[model] = [];
+    for (const trip of TRIPS) {
+      const result = await run(apiKey, model, trip);
+      results[model].push(result);
+      console.log(
+        `${model.padEnd(40)} ${trip.id.padEnd(18)} ${result.error ?? `${result.places} places, ${result.meals} meals, first after ${(result.firstMs / 1000).toFixed(1)}s, all after ${(result.totalMs / 1000).toFixed(1)}s`}`,
       );
     }
-    results.push(summarize(model, promptResults));
   }
-
-  printTable(results);
-  const outPath = resolve(ROOT, "docs/eval-results.json");
-  await mkdir(dirname(outPath), { recursive: true });
-  await writeFile(
-    outPath,
-    JSON.stringify(
-      {
-        ranAt: new Date().toISOString(),
-        results,
-      },
-      null,
-      2,
-    ),
-  );
-  console.log(`Wrote ${outPath}`);
+  const file = resolve(ROOT, "docs/eval-results.json");
+  await mkdir(dirname(file), { recursive: true });
+  await writeFile(file, JSON.stringify({ ranAt: new Date().toISOString(), results }, null, 2));
+  console.log(`Wrote ${file}`);
 }
 
 await main();

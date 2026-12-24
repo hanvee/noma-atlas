@@ -1,92 +1,136 @@
 "use client";
 
-import {
-  motion,
-  useReducedMotion,
-  useScroll,
-  useTransform,
-} from "motion/react";
-import { useRef } from "react";
-import { ButtonLink } from "@/components/ui/Button";
-import { Link } from "@/components/ui/Link";
-import { HeroGlobe } from "./HeroGlobe";
+import gsap from "gsap";
+import NextLink from "next/link";
+import { useLayoutEffect, useRef } from "react";
+import { canMove, useCalm } from "@/components/plan/motion";
+import { MotionButton } from "@/components/plan/MotionButton";
+import { Toy } from "@/components/toys/Toy";
+import type { Toy as ToyName } from "@/lib/plan/toys";
+import { Globe } from "./Globe";
+import { ResumeCard } from "./ResumeCard";
 
-const ease = [0.22, 1, 0.36, 1] as const;
+const FLOATING: Array<{ toy: ToyName; width: number; left: number; top: number }> = [
+  { toy: "plane", width: 150, left: 3, top: 250 },
+  { toy: "star", width: 84, left: 90, top: 96 },
+  { toy: "noodles", width: 120, left: 82, top: 410 },
+  { toy: "moon", width: 90, left: 9, top: 450 },
+];
+
+function Cloud({ side, bottom, width }: { side: "left" | "right"; bottom: number; width: string }) {
+  return (
+    <span className="cl" style={{ [side]: "-9%", bottom, width }}>
+      <svg viewBox="0 0 400 190" width="100%" aria-hidden>
+        <defs>
+          <linearGradient id={`cloud-${side}`} x1="0" y1="0" x2="0" y2="1">
+            <stop offset=".25" stopColor="#fff" />
+            <stop offset="1" stopColor="#d9edff" />
+          </linearGradient>
+        </defs>
+        <path
+          fill={`url(#cloud-${side})`}
+          d="M60 190a60 60 0 0 1-6-119A86 86 0 0 1 206 44a62 62 0 0 1 96 40 54 54 0 1 1 38 106z"
+        />
+      </svg>
+    </span>
+  );
+}
 
 export function Hero() {
   const section = useRef<HTMLElement>(null);
-  const reducedMotion = useReducedMotion() ?? false;
-  const { scrollYProgress } = useScroll({
-    target: section,
-    offset: ["start start", "end start"],
-  });
-  const globeY = useTransform(
-    scrollYProgress,
-    [0, 1],
-    [0, reducedMotion ? 0 : 120],
-  );
+  const calm = useCalm();
 
-  const enter = (delay: number) => ({
-    initial: { opacity: 0, y: 16 },
-    animate: { opacity: 1, y: 0 },
-    transition: reducedMotion
-      ? { duration: 0 }
-      : { duration: 0.8, ease, delay },
-  });
+  useLayoutEffect(() => {
+    if (!canMove()) return;
+    const context = gsap.context(() => {
+      gsap.from(".hero h1 .w", {
+        yPercent: 60,
+        opacity: 0,
+        rotate: 4,
+        duration: 0.8,
+        stagger: 0.07,
+        ease: "back.out(1.5)",
+        clearProps: "all",
+      });
+      gsap.from(".gl", { y: 140, duration: 1.2, ease: "expo.out" });
+      gsap.from(".fl", {
+        scale: 0,
+        duration: 0.8,
+        delay: 0.4,
+        stagger: 0.08,
+        ease: "back.out(1.6)",
+      });
+      gsap.utils.toArray<HTMLElement>(".fl .toy").forEach((toy, i) =>
+        gsap.to(toy, {
+          y: i % 2 ? 14 : -16,
+          rotate: i % 2 ? 6 : -5,
+          duration: 2.4 + i * 0.4,
+          yoyo: true,
+          repeat: -1,
+          ease: "sine.inOut",
+        }),
+      );
+    }, section);
+    return () => context.revert();
+  }, [calm]);
 
   return (
-    <section
-      ref={section}
-      className="overflow-hidden bg-gallery-white pt-16 md:pt-20"
-    >
-      <div className="mx-auto max-w-[980px] px-6 text-center">
-        <motion.p
-          {...enter(0)}
-          className="font-display text-product-kicker font-semibold"
-        >
-          Noma Atlas
-        </motion.p>
-        <motion.h1
-          {...enter(0.08)}
-          className="mt-4 font-display text-hero-display-sm font-semibold text-balance md:text-hero-display"
-        >
-          Explore. Discover. Go.
-        </motion.h1>
-        <motion.p
-          {...enter(0.16)}
-          className="mx-auto mt-6 max-w-[560px] text-body text-pretty"
-        >
-          Turn the globe, search any city or country, and fly straight to it.
-          Trip plans that draw themselves on the map come next.
-        </motion.p>
-        <motion.div
-          {...enter(0.24)}
-          className="mt-8 flex flex-wrap items-center justify-center gap-x-8 gap-y-4"
-        >
-          <ButtonLink href="/explore">Open the globe</ButtonLink>
-          <Link href="#planner" className="text-body">
-            Read about the trip planner
-          </Link>
-        </motion.div>
-      </div>
-
-      <motion.div
-        style={{ y: globeY }}
-        initial={{ opacity: 0, scale: 0.94 }}
-        animate={{ opacity: 1, scale: 1 }}
-        transition={
-          reducedMotion ? { duration: 0 } : { duration: 1.2, ease, delay: 0.2 }
-        }
-        className="relative mx-auto mt-6 h-[min(118vw,560px)] max-w-[1100px] px-2 md:mt-2 md:h-[min(78vh,760px)]"
-      >
-        <HeroGlobe scrollProgress={scrollYProgress} />
-        <div className="pointer-events-none absolute inset-x-0 bottom-6 flex justify-center px-6 md:bottom-10">
-          <p className="rounded-card bg-gallery-white px-5 py-3 text-body-small shadow-subtle">
-            <span className="font-semibold">Drag to turn it.</span>{" "}
-            <span className="text-slate">Arrow keys work too.</span>
-          </p>
+    <>
+      <header className="nav">
+        <NextLink href="/" aria-label="Noma Atlas home">
+          <Toy name="balloon" />
+          <span>Noma Atlas</span>
+        </NextLink>
+        <span className="right" />
+        <MotionButton calm={calm} />
+        <NextLink href="/plan" className="btn sm">
+          Plan a trip
+        </NextLink>
+      </header>
+      <section className="hero" ref={section}>
+        {FLOATING.map(({ toy, width, left, top }) => (
+          <span
+            key={toy}
+            className="fl"
+            data-t={toy}
+            style={{
+              width: `clamp(${width / 2}px,${width / 12}vw,${width}px)`,
+              left: `${left}%`,
+              top,
+            }}
+          >
+            <Toy name={toy} />
+          </span>
+        ))}
+        <h1>
+          <span className="w">Explore.</span>{" "}
+          <span className="w">
+            <Toy name="gate" />
+          </span>{" "}
+          <span className="w">Discover.</span>
+          <br />
+          <span className="w">
+            <Toy name="train" />
+          </span>{" "}
+          <span className="w">Go.</span>{" "}
+          <span className="w">
+            <Toy name="boat" />
+          </span>
+        </h1>
+        <p>Pick places you like. We’ll turn them into days that make sense on a map.</p>
+        <div className="cta">
+          <NextLink href="/plan" className="btn">
+            Plan a trip
+          </NextLink>
+          <NextLink href="/explore" className="lnk">
+            Open the globe
+          </NextLink>
         </div>
-      </motion.div>
-    </section>
+        <ResumeCard />
+        <Globe />
+        <Cloud side="left" bottom={-40} width="min(46%,480px)" />
+        <Cloud side="right" bottom={-56} width="min(54%,560px)" />
+      </section>
+    </>
   );
 }

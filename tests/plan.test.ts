@@ -1,0 +1,325 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import {
+  arrange,
+  baseOfDays,
+  fitBases,
+  moveStop,
+  orderDay,
+  reconcile,
+  settle,
+  shareByDays,
+} from "../lib/plan/arrange";
+import { objectReader } from "../lib/ai/partial";
+import { applyChanges, ChangeError } from "../lib/plan/changes";
+import { asDraft, deserialize, emptyDraft, fillDraft, serialize } from "../lib/plan/draft";
+import { curve, cutLine } from "../lib/plan/lines";
+import { groupPins, spreadPins } from "../lib/plan/pins";
+import { sameName } from "../lib/plan/names";
+import { formatDuration, formatTime, isOverfull, schedule } from "../lib/plan/schedule";
+import type { Base, Stop } from "../lib/plan/schema";
+import { estimateLeg } from "../lib/plan/travel";
+
+const kyoto: Base = {
+  id: "R1",
+  name: "Kyoto",
+  country: "Japan",
+  days: 3,
+  lng: 135.768,
+  lat: 35.011,
+};
+
+function stop(id: string, lng: number, lat: number, extra: Partial<Stop> = {}): Stop {
+  return {
+    id,
+    name: id,
+    area: "",
+    base: 0,
+    category: "sight",
+    toy: "temple",
+    when: "any",
+    minutes: 60,
+    cost: 5,
+    why: "",
+    lng,
+    lat,
+    ...extra,
+  };
+}
+const west = ["w1", "w2", "w3"].map((id, i) => stop(id, 135.67 + i * 0.002, 35.016));
+const east = ["e1", "e2", "e3"].map((id, i) => stop(id, 135.785 + i * 0.003, 35.0 + i * 0.01));
+const byId = (stops: Stop[]) => Object.fromEntries(stops.map((s) => [s.id, s]));
+
+test("nearby stops share a day", () => {
+  const { days, spare } = arrange([...west, ...east], { days: 2, pace: "Relaxed" }, [
+    { ...kyoto, days: 2 },
+  ]);
+  assert.deepEqual(
+    days.map((d) => [...d].sort()),
+    [
+      ["w1", "w2", "w3"],
+      ["e1", "e2", "e3"],
+    ],
+  );
+  assert.deepEqual(spare, []);
+});
+
+test("days never exceed the pace, and the rest is spare", () => {
+  const many = Array.from({ length: 11 }, (_, i) => stop(`s${i}`, 135.7 + i * 0.005, 35));
+  const { days, spare } = arrange(many, { days: 2, pace: "Balanced" }, [{ ...kyoto, days: 2 }]);
+  assert.ok(days.every((d) => d.length <= 4));
+  assert.equal(spare.length, 3);
+  assert.equal(new Set([...days.flat(), ...spare]).size, 11);
+});
+
+test("one stop, no stops, and more days than stops", () => {
+  assert.deepEqual(arrange([], { days: 3, pace: "Packed" }, [kyoto]).days, [[], [], []]);
+  const { days } = arrange([west[0]], { days: 3, pace: "Packed" }, [kyoto]);
+  assert.equal(days.flat().length, 1);
+  assert.equal(days.length, 3);
+});
+
+test("stops stay in their own city", () => {
+  const bases = [
+    { ...kyoto, days: 2 },
+    { ...kyoto, name: "Osaka", days: 1 },
+  ];
+  const osaka = ["o1", "o2"].map((id, i) => stop(id, 135.5 + i * 0.01, 34.69, { base: 1 }));
+  const { days } = arrange([...osaka, ...west, ...east], { days: 3, pace: "Relaxed" }, bases);
+  assert.deepEqual([...days[2]].sort(), ["o1", "o2"]);
+  assert.ok(
+    days
+      .slice(0, 2)
+      .flat()
+      .every((id) => !id.startsWith("o")),
+  );
+});
+
+test("city days are made to add up", () => {
+  const sum = (bases: Array<{ days: number }>) => bases.reduce((t, b) => t + b.days, 0);
+  assert.equal(sum(fitBases([{ days: 5 }, { days: 5 }], 4)), 4);
+  assert.equal(sum(fitBases([{ days: 1 }, { days: 1 }], 7)), 7);
+  assert.equal(fitBases([{ days: 1 }, { days: 1 }, { days: 1 }], 2).length, 2);
+  assert.deepEqual(
+    baseOfDays(
+      [
+        { ...kyoto, days: 2 },
+        { ...kyoto, days: 1 },
+      ],
+      3,
+    ),
+    [0, 0, 1],
+  );
+});
+
+test("a day starts with a morning place, even when several are marked", () => {
+  const day = west.map((s, i) => ({ ...s, when: i ? ("morning" as const) : ("any" as const) }));
+  assert.deepEqual(
+    orderDay(day).map((s) => s.id),
+    ["w3", "w2", "w1"],
+  );
+});
+
+test("items are read from an answer that is still being written", () => {
+  const reader = objectReader();
+  const text = '{"note":"a [ and {","places":[{"name":"A \\"q\\" }","in":{"x":[1]}},{"name":"B"}]}';
+  const got = [...text].flatMap((char) => reader.push(char));
+  assert.deepEqual(got, [{ name: 'A "q" }', in: { x: [1] } }, { name: "B" }]);
+  assert.deepEqual(objectReader().push('{"places":[{"name":"A"},{"na'), [{ name: "A" }]);
+});
+
+test("evening stops come last and wait for the evening", () => {
+  const dinner = stop("dinner", 135.671, 35.016, { category: "food", when: "evening" });
+  const { days } = arrange([dinner, ...west], { days: 1, pace: "Balanced" }, [
+    { ...kyoto, days: 1 },
+  ]);
+  assert.equal(days[0].at(-1), "dinner");
+  const visits = schedule(days[0].map((id) => byId([dinner, ...west])[id]));
+  assert.equal(formatTime(visits.at(-1)!.start), "18:30");
+  assert.ok(visits.at(-1)!.free > 0);
+});
+
+test("a dinner dragged to the morning doesn't push the day into the night", () => {
+  const dinner = stop("dinner", 135.671, 35.016, { category: "food", when: "evening" });
+  const visits = schedule([dinner, ...west]);
+  assert.equal(formatTime(visits[0].start), "09:00");
+  assert.equal(isOverfull(visits, 4), false);
+});
+
+test("times include travel and never run backwards", () => {
+  const visits = schedule([west[0], east[0], west[1]]);
+  visits.slice(1).forEach((visit, i) => assert.ok(visit.start > visits[i].end));
+  assert.equal(formatDuration(95), "1\u00a0hr\u00a035\u00a0min");
+  assert.equal(formatDuration(0), "0\u00a0min");
+});
+
+test("long hops between cities have no invented time", () => {
+  const tokyo = stop("t", 139.69, 35.68);
+  assert.equal(estimateLeg(west[0], tokyo).minutes, null);
+  assert.equal(estimateLeg(west[0], west[1]).mode, "walk");
+  assert.equal(estimateLeg(west[0], east[0]).mode, "drive");
+});
+
+test("moving a stop changes only its place", () => {
+  const plan = { days: [["a", "b"], ["c"]], spare: ["d"] };
+  assert.deepEqual(moveStop(plan, "a", 1, 0), { days: [["b"], ["a", "c"]], spare: ["d"] });
+  assert.deepEqual(moveStop(plan, "d", 0), { days: [["a", "b", "d"], ["c"]], spare: [] });
+  assert.deepEqual(moveStop(plan, "c", "spare"), { days: [["a", "b"], []], spare: ["d", "c"] });
+  assert.equal(moveStop(plan, "a", 9), plan);
+});
+
+test("reconcile keeps edits and follows what is kept", () => {
+  const plan = { days: [["a", "b"], ["c"]], spare: [] };
+  assert.deepEqual(reconcile(plan, ["a", "c", "n"], 1), { days: [["a"]], spare: ["c", "n"] });
+  assert.deepEqual(reconcile(plan, ["a", "b", "c"], 3).days, [["a", "b"], ["c"], []]);
+});
+
+test("changes touch only what they name", () => {
+  const stops = byId([...west, ...east]);
+  const plan = {
+    days: [
+      ["w1", "w2"],
+      ["e1", "e2"],
+    ],
+    spare: ["w3"],
+  };
+  const fresh = stop("new", 135.79, 35.01);
+  const { plan: next, added } = applyChanges(
+    plan,
+    [{ type: "replace", id: "e1", stop: fresh }],
+    stops,
+  );
+  assert.deepEqual(next, {
+    days: [
+      ["w1", "w2"],
+      ["new", "e2"],
+    ],
+    spare: ["w3", "e1"],
+  });
+  assert.deepEqual(added, [fresh]);
+  assert.deepEqual(plan.days[1], ["e1", "e2"], "the original is untouched");
+});
+
+test("changes with unknown stops or days are refused", () => {
+  const stops = byId([...west, ...east]);
+  const plan = { days: [["w1"], ["e1"]], spare: [] };
+  assert.throws(() => applyChanges(plan, [{ type: "remove", id: "nope" }], stops), ChangeError);
+  assert.throws(() => applyChanges(plan, [{ type: "move", id: "w1", day: 5 }], stops), ChangeError);
+  assert.throws(
+    () => applyChanges(plan, [{ type: "add", day: 0, stop: east[0] }], stops),
+    ChangeError,
+  );
+});
+
+test("names match the same place and reject different ones", () => {
+  const same: Array<[string, string]> = [
+    ["Fushimi Inari Taisha", "Fushimi Inari Shrine"],
+    ["Kiyomizu-dera", "Kiyomizudera Temple"],
+    ["Musée d'Orsay", "Musee d’Orsay"],
+    ["Nishiki Market", "Nishiki Market"],
+    ["Kyoto National Museum", "Kyoto National Museum"],
+    ["The British Museum", "British Museum"],
+  ];
+  const different: Array<[string, string]> = [
+    ["Kyoto National Museum", "National Museum"],
+    ["Tenryu-ji Temple", "Nanzen-ji Temple"],
+    ["Central Park", "Park Street"],
+    ["", "Louvre"],
+  ];
+  for (const [a, b] of same) assert.ok(sameName(a, b), `${a} = ${b}`);
+  for (const [a, b] of different) assert.ok(!sameName(a, b), `${a} != ${b}`);
+});
+
+test("drafts never store Mapbox coordinates, and get them back when resumed", () => {
+  const mapbox = stop("mapbox:abc", 135.123456, 35.654321);
+  const lost = stop("mapbox:lost", 135.2, 35.7);
+  const draft = {
+    ...emptyDraft(),
+    bases: [{ ...kyoto, id: "mapbox:city", lng: 135.765432, lat: 35.012345 }],
+    stops: [west[0], mapbox, lost],
+    plan: { days: [["mapbox:abc", "mapbox:lost", "w1"]], spare: [] },
+  };
+  const text = serialize(draft);
+  for (const secret of ["135.123456", "35.654321", "135.765432", "35.012345"]) {
+    assert.ok(!text.includes(secret));
+  }
+  const stored = deserialize(text)!;
+  assert.equal(asDraft(stored), null);
+  const filled = fillDraft(stored, {
+    bases: [{ lng: 1, lat: 2 }],
+    stops: [{ id: "mapbox:abc", lng: 3, lat: 4 }],
+  });
+  assert.deepEqual(filled.stops, [west[0], { ...mapbox, lng: 3, lat: 4 }]);
+  assert.equal(filled.bases[0].lng, 1);
+  assert.deepEqual(filled.plan?.days, [["mapbox:abc", "w1"]]);
+});
+
+test("a draft without Mapbox places resumes unchanged", () => {
+  const draft = { ...emptyDraft(), bases: [kyoto], stops: west };
+  assert.deepEqual(asDraft(deserialize(serialize(draft))!), draft);
+});
+
+test("broken or outdated drafts are ignored", () => {
+  assert.equal(deserialize(null), null);
+  assert.equal(deserialize("{oops"), null);
+  assert.equal(deserialize(JSON.stringify({ version: 0 })), null);
+});
+
+test("newly kept places join the nearest day with room", () => {
+  const plan = {
+    days: [
+      ["w1", "w2"],
+      ["e1", "e2"],
+    ],
+    spare: ["w3"],
+  };
+  const next = settle(plan, [...west, ...east], { days: 2, pace: "Relaxed" }, [
+    { ...kyoto, days: 2 },
+  ]);
+  assert.ok(next.days[1].includes("e3"));
+  assert.deepEqual(next.spare, ["w3"], "a stop the traveller set aside stays there");
+});
+
+test("pins are pushed apart and crowds are grouped", () => {
+  const spots = [0, 1, 2, 3].map((i) => ({ id: `p${i}`, x: 200 + i * 4, y: 200, small: false }));
+  const moved = spreadPins(spots, {
+    radius: 26,
+    smallRadius: 12,
+    lift: 30,
+    room: { left: 0, right: 400, top: 0, bottom: 400 },
+  });
+  const at = spots.map((s) => ({ x: s.x + moved.get(s.id)!.x, y: s.y + moved.get(s.id)!.y }));
+  for (const a of at)
+    for (const b of at) if (a !== b) assert.ok(Math.hypot(a.x - b.x, a.y - b.y) > 44);
+  assert.equal(groupPins(spots, 30).length, 1);
+  assert.equal(groupPins(spots.slice(0, 2), 30).length, 0);
+});
+
+test("lines can be drawn part of the way", () => {
+  const { part, end } = cutLine(
+    [
+      [0, 0],
+      [10, 0],
+      [10, 10],
+    ],
+    0.75,
+  );
+  assert.deepEqual(end, [10, 5]);
+  assert.equal(part.length, 3);
+  const line = curve(west[0], east[0], kyoto);
+  assert.ok(
+    Math.abs(line[0][0] - west[0].lng) < 1e-9 && Math.abs(line.at(-1)![0] - east[0].lng) < 1e-9,
+  );
+});
+
+test("places are shared between cities by days", () => {
+  const share = (days: number[], count: number) =>
+    shareByDays(
+      days.map((d) => ({ days: d })),
+      count,
+    );
+  assert.deepEqual(share([3], 18), [18]);
+  assert.deepEqual(share([3, 1], 20), [15, 5]);
+  assert.deepEqual(share([1, 1, 1], 20), [7, 7, 6]);
+  assert.deepEqual(share([9, 1], 4), [3, 1]);
+});
