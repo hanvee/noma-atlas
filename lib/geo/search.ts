@@ -6,7 +6,8 @@ import { PlaceSearchError, type PlaceQuery } from "./query";
 
 export { PlaceSearchError, type PlaceQuery };
 
-const PHOTON_COOLDOWN_MS = 5 * 60 * 1000;
+const PHOTON_COOLDOWN_MS = 60 * 1000;
+const RETRY_MS = 700;
 let photonDownUntil = 0;
 
 /**
@@ -20,10 +21,16 @@ export async function searchPlaces(
   let photonError: unknown;
   if (Date.now() >= photonDownUntil) {
     try {
-      return { places: await searchPhoton(query), source: "photon" };
+      const places = await searchPhoton(query).catch(async () => {
+        // One hiccup is common on a free service, so try again before switching.
+        await new Promise((resolve) => setTimeout(resolve, RETRY_MS));
+        return searchPhoton(query);
+      });
+      return { places, source: "photon" };
     } catch (error) {
       photonError = error;
       photonDownUntil = Date.now() + PHOTON_COOLDOWN_MS;
+      console.warn("Photon paused:", error instanceof Error ? error.message : error);
     }
   }
 

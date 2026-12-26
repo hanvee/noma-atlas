@@ -15,14 +15,13 @@ const photonSchema = z.object({
       properties: z.object({
         osm_type: z.string(),
         osm_id: z.number(),
+        osm_value: z.string().optional(),
         type: z.string().optional(),
         name: z.string().optional(),
         city: z.string().optional(),
         state: z.string().optional(),
         country: z.string().optional(),
-        extent: z
-          .tuple([z.number(), z.number(), z.number(), z.number()])
-          .optional(),
+        extent: z.tuple([z.number(), z.number(), z.number(), z.number()]).optional(),
       }),
     }),
   ),
@@ -32,10 +31,7 @@ type PhotonFeature = z.infer<typeof photonSchema>["features"][number];
 
 function toPlace({ geometry, properties: p }: PhotonFeature): Place | null {
   if (!p.name) return null;
-  const kind =
-    p.type === "country" || p.type === "state" || p.type === "city"
-      ? p.type
-      : "other";
+  const kind = p.type === "country" || p.type === "state" || p.type === "city" ? p.type : "other";
   const context = [
     kind === "other" ? p.city : undefined,
     kind === "state" ? undefined : p.state,
@@ -49,6 +45,7 @@ function toPlace({ geometry, properties: p }: PhotonFeature): Place | null {
     name: p.name,
     context,
     kind,
+    tag: p.osm_value,
     lng,
     lat,
     bbox: p.extent && [p.extent[0], p.extent[3], p.extent[2], p.extent[1]],
@@ -106,6 +103,7 @@ async function cachedSearch({
   }
 
   if (!upstream.ok) {
+    console.warn(`Photon answered with status ${upstream.status}`);
     throw new PlaceSearchError(
       "The place search service returned an error.",
       upstream.status === 429 ? 429 : 502,
@@ -114,13 +112,8 @@ async function cachedSearch({
 
   const parsed = photonSchema.safeParse(await upstream.json());
   if (!parsed.success) {
-    throw new PlaceSearchError(
-      "The place search service sent an unexpected response.",
-      502,
-    );
+    throw new PlaceSearchError("The place search service sent an unexpected response.", 502);
   }
 
-  return parsed.data.features
-    .map(toPlace)
-    .filter((place): place is Place => place !== null);
+  return parsed.data.features.map(toPlace).filter((place): place is Place => place !== null);
 }

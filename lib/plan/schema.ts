@@ -1,0 +1,167 @@
+import { z } from "zod";
+import { PLACE_TOYS } from "./toys";
+
+export const MAX_DAYS = 10;
+
+export const WHO = ["Just me", "Two of us", "Family", "Friends"] as const;
+export const PACES = ["Relaxed", "Balanced", "Packed"] as const;
+export const SPENDING = ["Low", "Mid-range", "High"] as const;
+export const LIKES = [
+  "Design",
+  "Food",
+  "Nature",
+  "History",
+  "Technology",
+  "Quiet places",
+  "Nightlife",
+] as const;
+
+export const categorySchema = z.enum(["sight", "food", "nature", "design", "experience"]);
+export type Category = z.infer<typeof categorySchema>;
+
+/** A city the trip sleeps in. Coordinates always come from the geocoder. */
+export const baseSchema = z.object({
+  /** The geocoder's id. */
+  id: z.string(),
+  name: z.string().min(1).max(120),
+  country: z.string().max(120),
+  days: z.number().int().min(1).max(MAX_DAYS),
+  lng: z.number(),
+  lat: z.number(),
+});
+export type Base = z.infer<typeof baseSchema>;
+
+export const briefSchema = z.object({
+  destination: z.string().max(120),
+  days: z.number().int().min(1).max(MAX_DAYS),
+  startDate: z.union([z.literal(""), z.iso.date()]),
+  who: z.enum(WHO),
+  pace: z.enum(PACES),
+  spend: z.enum(SPENDING),
+  budget: z.number().int().positive().max(100_000).nullable(),
+  likes: z.array(z.enum(LIKES)).max(LIKES.length),
+  note: z.string().max(300),
+});
+export type Brief = z.infer<typeof briefSchema>;
+
+export const stopSchema = z.object({
+  /** The geocoder's id, so the same place is never added twice and moves don't change it. */
+  id: z.string().min(1),
+  name: z.string().min(1),
+  area: z.string(),
+  /** Index into the trip's bases. */
+  base: z.number().int().min(0),
+  category: categorySchema,
+  toy: z.enum(PLACE_TOYS),
+  /** Best part of the day, used when working out times. */
+  when: z.enum(["any", "morning", "evening"]),
+  minutes: z.number().int().min(10).max(720),
+  /** Estimated USD per person. Null when nobody has estimated it. */
+  cost: z.number().min(0).nullable(),
+  why: z.string(),
+  lng: z.number(),
+  lat: z.number(),
+});
+export type Stop = z.infer<typeof stopSchema>;
+
+export const ideaSchema = z.object({
+  title: z.string(),
+  pitch: z.string(),
+  toy: z.enum(PLACE_TOYS),
+  bases: z.array(baseSchema).min(1).max(4),
+});
+export type Idea = z.infer<typeof ideaSchema>;
+
+export const changeSchema = z.discriminatedUnion("type", [
+  z.object({ type: z.literal("remove"), id: z.string() }),
+  z.object({ type: z.literal("move"), id: z.string(), day: z.number().int().min(0) }),
+  z.object({ type: z.literal("replace"), id: z.string(), stop: stopSchema }),
+  z.object({ type: z.literal("add"), day: z.number().int().min(0), stop: stopSchema }),
+]);
+export type Change = z.infer<typeof changeSchema>;
+
+// ---- requests and responses
+
+export const ideasRequestSchema = z.object({ brief: briefSchema });
+export const ideasResponseSchema = z.object({ ideas: z.array(ideaSchema) });
+
+export const suggestionsRequestSchema = z.object({
+  brief: briefSchema,
+  bases: z.array(baseSchema).min(1).max(4),
+  count: z.number().int().min(1).max(40),
+  /** Names already suggested, so they don't come back. */
+  exclude: z.array(z.string().max(160)).max(120).default([]),
+  /** Names of places the user kept, to suggest similar ones. */
+  liked: z.array(z.string().max(160)).max(60).default([]),
+  /** Set when replacing one stop: stay close to it. */
+  near: z
+    .object({
+      name: z.string().max(160),
+      category: categorySchema,
+      base: z.number().int().min(0),
+      lng: z.number(),
+      lat: z.number(),
+    })
+    .optional(),
+});
+export type SuggestionsRequest = z.input<typeof suggestionsRequestSchema>;
+
+export const suggestionEventSchema = z.discriminatedUnion("type", [
+  z.object({ type: z.literal("stop"), stop: stopSchema }),
+  z.object({ type: z.literal("done"), found: z.number(), dropped: z.number() }),
+  z.object({ type: z.literal("error"), message: z.string() }),
+]);
+export type SuggestionEvent = z.infer<typeof suggestionEventSchema>;
+
+export const changesRequestSchema = z.object({
+  request: z.string().trim().min(3).max(300),
+  brief: briefSchema,
+  bases: z.array(baseSchema).min(1).max(4),
+  days: z.array(z.array(stopSchema)).min(1).max(MAX_DAYS),
+});
+export const changesResponseSchema = z.object({
+  summary: z.string(),
+  changes: z.array(changeSchema),
+});
+
+const placeNameSchema = z.object({ name: z.string().max(160), country: z.string().max(120) });
+export const locateRequestSchema = z.object({
+  bases: z
+    .array(placeNameSchema.extend({ lng: z.number().nullable(), lat: z.number().nullable() }))
+    .min(1)
+    .max(4),
+  stops: z
+    .array(z.object({ id: z.string(), name: z.string().max(160), base: z.number().int().min(0) }))
+    .max(80),
+});
+const pointSchema = z.object({ lng: z.number(), lat: z.number() });
+export const locateResponseSchema = z.object({
+  /** Same order as the request. Null when a city can't be found. */
+  bases: z.array(pointSchema.nullable()),
+  stops: z.array(pointSchema.extend({ id: z.string() })),
+});
+
+const lngLat = z.tuple([z.number(), z.number()]);
+export type LngLat = z.infer<typeof lngLat>;
+
+export const legSchema = z.object({
+  mode: z.enum(["walk", "drive", "far"]),
+  km: z.number(),
+  /** Null for long hops between cities, where the app doesn't guess. */
+  minutes: z.number().nullable(),
+  estimated: z.boolean(),
+  line: z.array(lngLat).optional(),
+});
+export type Leg = z.infer<typeof legSchema>;
+
+export const routesRequestSchema = z.object({ points: z.array(lngLat).min(2).max(20) });
+export const routesResponseSchema = z.object({ legs: z.array(legSchema) });
+
+export const photoSchema = z.object({
+  src: z.string(),
+  credit: z.string(),
+  license: z.string(),
+  page: z.string(),
+});
+export type Photo = z.infer<typeof photoSchema>;
+export const photoResponseSchema = z.object({ photo: photoSchema.nullable() });

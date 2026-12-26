@@ -1,0 +1,371 @@
+"use client";
+
+import { useSearchParams } from "next/navigation";
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
+import { arrange, capacity, fitBases, settle, type Arrangement } from "@/lib/plan/arrange";
+import { emptyDraft, saveDraft, type Draft } from "@/lib/plan/draft";
+import { schedule, type Visit } from "@/lib/plan/schedule";
+import type { Brief, Idea, Leg, Stop } from "@/lib/plan/schema";
+import { estimateLeg, legKey } from "@/lib/plan/travel";
+import { basesKey } from "@/lib/plan/trip";
+import type { Place } from "@/lib/places";
+import { fetchIdeas, fetchLegs, messageOf, streamSuggestions } from "./api";
+import { flip, isWide, useCalm, useWide } from "./motion";
+
+export const STEPS = ["basics", "places", "days", "trip"] as const;
+export type Step = (typeof STEPS)[number];
+export type Sheet = "peek" | "half" | "full";
+type Toast = { id: number; text: string; undo: boolean };
+type Task = { status: "idle" | "busy" | "failed"; message: string };
+const IDLE: Task = { status: "idle", message: "" };
+
+/** Suggest more than fits, so there is something to choose from. */
+export const suggestionCount = ({ days, pace }: Brief) =>
+  Math.min(32, Math.max(12, Math.round(days * capacity(pace) * 1.5)));
+
+const isStep = (value: string | null): value is Step => STEPS.includes(value as Step);
+
+function keptStops(draft: Draft) {
+  return draft.stops.filter((stop) => draft.marks[stop.id] === "keep");
+}
+
+/** Clears places that belong to a different destination. */
+function matchPlaces(draft: Draft): Draft {
+  const key = basesKey(draft.bases);
+  if (draft.placesFor === key) return draft;
+  return { ...draft, placesFor: key, stops: [], marks: {}, plan: null };
+}
+
+/** Gives every kept place a day, or updates the days after changes in earlier steps. */
+function matchDays(draft: Draft): Draft {
+  const kept = keptStops(draft);
+  if (!draft.plan) return { ...draft, plan: arrange(kept, draft.brief, draft.bases) };
+  const plan = settle(draft.plan, kept, draft.brief, draft.bases);
+  return JSON.stringify(plan) === JSON.stringify(draft.plan) ? draft : { ...draft, plan };
+}
+
+export function usePlannerState(initial: Draft) {
+  const params = useSearchParams();
+  const calm = useCalm();
+  const wide = useWide();
+  const [draft, setDraft] = useState(() => {
+    const step = params.get("step");
+    const laterStep = step === "days" || step === "trip";
+    return laterStep && keptStops(initial).length ? matchDays(initial) : initial;
+  });
+  const [hot, setHot] = useState<string | null>(null);
+  const [day, setDay] = useState<number | null>(() =>
+    params.get("step") === "days" && !isWide() ? 0 : null,
+  );
+  const [sheet, setSheet] = useState<Sheet>("half");
+  const [toastState, setToast] = useState<Toast | null>(null);
+  const [undo, setUndo] = useState<Pick<Draft, "plan" | "marks" | "stops"> | null>(null);
+  const [ideas, setIdeas] = useState<Task>(IDLE);
+  const [search, setSearch] = useState<Task & { goal: number }>({ ...IDLE, goal: 0 });
+  const [legs, setLegs] = useState<ReadonlyMap<string, Leg>>(new Map());
+  const [playing, setPlaying] = useState<{ text: string; time: number | null } | null>(null);
+  const searching = useRef<AbortController | null>(null);
+  const toastId = useRef(0);
+
+  useEffect(() => saveDraft(draft), [draft]);
+
+  const byId = useMemo(
+    () => Object.fromEntries(draft.stops.map((stop) => [stop.id, stop])) as Record<string, Stop>,
+    [draft.stops],
+  );
+  const kept = useMemo(() => keptStops(draft), [draft]);
+  const planned = draft.plan?.days.some((list) => list.length) ?? false;
+
+  const can = useCallback(
+    (step: Step) =>
+      step === "basics" ||
+      (step === "places" && draft.bases.length > 0) ||
+      (step === "days" && draft.bases.length > 0 && kept.length > 0) ||
+      (step === "trip" && kept.length > 0 && planned),
+    [draft.bases.length, kept.length, planned],
+  );
+  const asked = params.get("step");
+  const wanted: Step = isStep(asked) ? asked : "basics";
+  const step: Step = can(wanted)
+    ? wanted
+    : can("places") && wanted !== "basics"
+      ? "places"
+      : "basics";
+
+  const days = useMemo(
+    () => (draft.plan?.days ?? []).map((list) => list.map((id) => byId[id]).filter(Boolean)),
+    [draft.plan, byId],
+  );
+  const legFor = useCallback(
+    (from: Stop, to: Stop) => legs.get(legKey(from, to)) ?? estimateLeg(from, to),
+    [legs],
+  );
+  const visits: Visit[][] = useMemo(
+    () => days.map((list) => schedule(list, legFor)),
+    [days, legFor],
+  );
+
+  // Real routes replace the estimates once a day has stopped changing.
+  useEffect(() => {
+    if (step !== "days" && step !== "trip") return;
+    const unknown = days.filter((list) =>
+      list.some((stop, i) => i > 0 && !legs.has(legKey(list[i - 1], stop))),
+    );
+    if (!unknown.length) return;
+    const timer = setTimeout(async () => {
+      const results = await Promise.all(
+        unknown.map(async (list) => {
+          const found = await fetchLegs(list.slice(0, 20).map((s) => [s.lng, s.lat])).catch(
+            () => [],
+          );
+          return list
+            .slice(1)
+            .map(
+              (stop, i) => [legKey(list[i], stop), found[i] ?? estimateLeg(list[i], stop)] as const,
+            );
+        }),
+      );
+      setLegs((known) => new Map([...known, ...results.flat()]));
+    }, 600);
+    return () => clearTimeout(timer);
+  }, [days, legs, step]);
+
+  const change = useCallback((next: (draft: Draft) => Draft) => setDraft(next), []);
+
+  const toast = useCallback((text: string, canUndo = false) => {
+    toastId.current += 1;
+    setToast({ id: toastId.current, text, undo: canUndo });
+  }, []);
+  useEffect(() => {
+    if (!toastState) return;
+    const timer = setTimeout(() => setToast(null), toastState.undo ? 9000 : 4500);
+    return () => clearTimeout(timer);
+  }, [toastState]);
+
+  /** A change to the plan that slides into place and can be taken back. */
+  const edit = useCallback(
+    (text: string, next: (draft: Draft) => Draft) => {
+      const { plan, marks, stops } = draft;
+      flip(".stop:not(.drag), .trip .s", () => {
+        setUndo({ plan, marks, stops });
+        setDraft(next);
+      });
+      toast(text, true);
+    },
+    [draft, toast],
+  );
+  const setPlan = useCallback(
+    (text: string, plan: Arrangement) => edit(text, (d) => ({ ...d, plan })),
+    [edit],
+  );
+  const takeBack = useCallback(() => {
+    if (!undo) return;
+    flip(".stop, .trip .s", () => {
+      setDraft((d) => ({ ...d, ...undo }));
+      setUndo(null);
+    });
+    toast("Undone.");
+  }, [toast, undo]);
+
+  const updateBrief = useCallback((patch: Partial<Brief>) => {
+    setDraft((d) => {
+      const brief = { ...d.brief, ...patch };
+      if (brief.days === d.brief.days) return { ...d, brief };
+      const bases = d.bases.length ? fitBases(d.bases, brief.days) : d.bases;
+      // With several cities, each day belongs to one of them, so the days are arranged again.
+      return {
+        ...d,
+        brief,
+        bases,
+        ideas: d.ideas.map((idea) => ({ ...idea, bases: fitBases(idea.bases, brief.days) })),
+        plan: d.bases.length > 1 ? null : d.plan,
+      };
+    });
+  }, []);
+
+  const chooseDestination = useCallback((place: Place | "surprise" | null) => {
+    setIdeas(IDLE);
+    setDraft((d) => {
+      const name = place && place !== "surprise" ? place.name : "";
+      const isCity =
+        place && place !== "surprise" && (place.kind === "city" || place.kind === "other");
+      const country = isCity ? (place.context.split(", ").at(-1) ?? "") : "";
+      return {
+        ...d,
+        surprise: place === "surprise",
+        ideas: [],
+        brief: { ...d.brief, destination: name },
+        bases: isCity
+          ? [{ id: place.id, name, country, days: d.brief.days, lng: place.lng, lat: place.lat }]
+          : [],
+      };
+    });
+  }, []);
+
+  const findIdeas = useCallback(async () => {
+    setIdeas({ status: "busy", message: "" });
+    try {
+      const found = await fetchIdeas(draft.brief);
+      setDraft((d) =>
+        d.brief.destination === draft.brief.destination && (d.surprise || d.brief.destination)
+          ? {
+              ...d,
+              ideas: found.map((idea) => ({ ...idea, bases: fitBases(idea.bases, d.brief.days) })),
+              bases: [],
+            }
+          : d,
+      );
+      setIdeas(IDLE);
+    } catch (error) {
+      setIdeas({ status: "failed", message: messageOf(error) });
+    }
+  }, [draft.brief]);
+
+  const chooseIdea = useCallback(
+    (idea: Idea) => setDraft((d) => ({ ...d, bases: idea.bases })),
+    [],
+  );
+
+  const findPlaces = useCallback(async (from: Draft, count: number) => {
+    searching.current?.abort();
+    const controller = new AbortController();
+    searching.current = controller;
+    setSearch({ status: "busy", message: "", goal: from.stops.length + count });
+    const key = basesKey(from.bases);
+    try {
+      await streamSuggestions(
+        {
+          brief: from.brief,
+          bases: from.bases,
+          count,
+          exclude: from.stops.map((stop) => stop.name).slice(-120),
+          liked: keptStops(from)
+            .map((stop) => stop.name)
+            .slice(0, 60),
+        },
+        (stop) =>
+          setDraft((d) =>
+            d.placesFor !== key || d.stops.some((other) => other.id === stop.id)
+              ? d
+              : { ...d, stops: [...d.stops, stop] },
+          ),
+        controller.signal,
+      );
+      if (!controller.signal.aborted) setSearch({ ...IDLE, goal: 0 });
+    } catch (error) {
+      if (controller.signal.aborted) return;
+      setSearch({ status: "failed", message: messageOf(error), goal: 0 });
+    }
+  }, []);
+
+  // First visit to Places, or a reload before any place was found.
+  const needsPlaces =
+    step === "places" &&
+    draft.stops.length === 0 &&
+    search.status === "idle" &&
+    draft.bases.length > 0;
+  useEffect(() => {
+    if (!needsPlaces) return;
+    const timer = setTimeout(() => void findPlaces(draft, suggestionCount(draft.brief)), 0);
+    return () => clearTimeout(timer);
+  }, [needsPlaces, draft, findPlaces]);
+
+  // The browser's Back and Forward buttons need the same preparation as the step buttons.
+  useEffect(() => {
+    const onPop = () => {
+      const next = new URLSearchParams(window.location.search).get("step");
+      setHot(null);
+      setSheet("half");
+      setPlaying(null);
+      setDay(next === "days" && !isWide() ? 0 : null);
+      if (next === "days" || next === "trip") {
+        setDraft((d) => (keptStops(d).length ? matchDays(d) : d));
+      }
+    };
+    window.addEventListener("popstate", onPop);
+    return () => window.removeEventListener("popstate", onPop);
+  }, []);
+
+  const go = useCallback(
+    (next: Step) => {
+      setHot(null);
+      setSheet("half");
+      setToast(null);
+      setPlaying(null);
+      setDay(next === "days" && !isWide() ? 0 : null);
+      if (next !== "basics") {
+        const placed = matchPlaces(draft);
+        if (placed !== draft) {
+          searching.current?.abort();
+          setSearch({ ...IDLE, goal: 0 });
+        }
+        setDraft(next === "places" ? placed : matchDays(placed));
+      }
+      window.history.pushState(null, "", `/plan?step=${next}`);
+    },
+    [draft],
+  );
+
+  const restart = useCallback(() => {
+    searching.current?.abort();
+    setSearch({ ...IDLE, goal: 0 });
+    setIdeas(IDLE);
+    setUndo(null);
+    setDraft(emptyDraft());
+  }, []);
+
+  return {
+    draft,
+    step,
+    can,
+    go,
+    wide,
+    calm,
+    change,
+    edit,
+    setPlan,
+    takeBack,
+    toast,
+    toastState,
+    byId,
+    kept,
+    days,
+    visits,
+    legFor,
+    updateBrief,
+    chooseDestination,
+    ideas,
+    findIdeas,
+    chooseIdea,
+    search,
+    findPlaces,
+    restart,
+    hot,
+    setHot,
+    day,
+    setDay,
+    sheet,
+    setSheet,
+    playing,
+    setPlaying,
+  };
+}
+
+export type Planner = ReturnType<typeof usePlannerState>;
+
+const PlannerContext = createContext<Planner | null>(null);
+export const PlannerProvider = PlannerContext.Provider;
+
+export function usePlanner() {
+  const planner = useContext(PlannerContext);
+  if (!planner) throw new Error("usePlanner needs a PlannerProvider.");
+  return planner;
+}
