@@ -5,10 +5,12 @@ import { useEffect, useId, useLayoutEffect, useRef, type ReactNode } from "react
 /** A modal dialog. The browser traps focus, closes it with Escape and returns focus afterwards. */
 export function Dialog({
   title,
+  className,
   onClose,
   children,
 }: {
   title: string;
+  className?: string;
   onClose: () => void;
   children: ReactNode;
 }) {
@@ -29,6 +31,7 @@ export function Dialog({
   return (
     <dialog
       ref={ref}
+      className={className}
       aria-labelledby={titleId}
       onCancel={(event) => {
         event.preventDefault();

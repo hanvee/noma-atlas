@@ -6,6 +6,8 @@ export const MAX_DAYS = 10;
 export const WHO = ["Just me", "Two of us", "Family", "Friends"] as const;
 export const PACES = ["Relaxed", "Balanced", "Packed"] as const;
 export const SPENDING = ["Low", "Mid-range", "High"] as const;
+export const TRANSPORT = ["Best mix", "Public transport", "Mostly walking", "Mostly taxi"] as const;
+export type Transport = (typeof TRANSPORT)[number];
 export const LIKES = [
   "Design",
   "Food",
@@ -25,6 +27,8 @@ export const baseSchema = z.object({
   id: z.string(),
   name: z.string().min(1).max(120),
   country: z.string().max(120),
+  /** Missing in trips saved before it was added. */
+  countryCode: z.string().length(2).optional(),
   days: z.number().int().min(1).max(MAX_DAYS),
   lng: z.number(),
   lat: z.number(),
@@ -41,6 +45,8 @@ export const briefSchema = z.object({
   budget: z.number().int().positive().max(100_000).nullable(),
   likes: z.array(z.enum(LIKES)).max(LIKES.length),
   note: z.string().max(300),
+  /** Trips saved before this question existed don't have an answer. */
+  transport: z.enum(TRANSPORT).default("Best mix"),
 });
 export type Brief = z.infer<typeof briefSchema>;
 
@@ -48,6 +54,8 @@ export const stopSchema = z.object({
   /** The geocoder's id, so the same place is never added twice and moves don't change it. */
   id: z.string().min(1),
   name: z.string().min(1),
+  /** The name on the spot, which helps to find the right place again. */
+  localName: z.string().max(160).optional(),
   area: z.string(),
   /** Index into the trip's bases. */
   base: z.number().int().min(0),
@@ -124,28 +132,40 @@ export const changesResponseSchema = z.object({
   changes: z.array(changeSchema),
 });
 
-const placeNameSchema = z.object({ name: z.string().max(160), country: z.string().max(120) });
+const placeNameSchema = baseSchema.pick({ name: true, country: true, countryCode: true });
 export const locateRequestSchema = z.object({
   bases: z
     .array(placeNameSchema.extend({ lng: z.number().nullable(), lat: z.number().nullable() }))
     .min(1)
     .max(4),
   stops: z
-    .array(z.object({ id: z.string(), name: z.string().max(160), base: z.number().int().min(0) }))
+    .array(
+      z.object({
+        id: z.string(),
+        name: z.string().max(160),
+        localName: z.string().max(160).optional(),
+        base: z.number().int().min(0),
+      }),
+    )
     .max(80),
 });
 const pointSchema = z.object({ lng: z.number(), lat: z.number() });
 export const locateResponseSchema = z.object({
   /** Same order as the request. Null when a city can't be found. */
-  bases: z.array(pointSchema.nullable()),
+  bases: z.array(pointSchema.extend({ countryCode: z.string().optional() }).nullable()),
   stops: z.array(pointSchema.extend({ id: z.string() })),
 });
 
 const lngLat = z.tuple([z.number(), z.number()]);
 export type LngLat = z.infer<typeof lngLat>;
 
+/** "drive" is a taxi or car. */
+export const travelModeSchema = z.enum(["walk", "transit", "drive"]);
+export type TravelMode = z.infer<typeof travelModeSchema>;
+const legModeSchema = z.enum([...travelModeSchema.options, "far"]);
+
 export const legSchema = z.object({
-  mode: z.enum(["walk", "drive", "far"]),
+  mode: legModeSchema,
   km: z.number(),
   /** Null for long hops between cities, where the app doesn't guess. */
   minutes: z.number().nullable(),
@@ -154,7 +174,14 @@ export const legSchema = z.object({
 });
 export type Leg = z.infer<typeof legSchema>;
 
-export const routesRequestSchema = z.object({ points: z.array(lngLat).min(2).max(20) });
+export const routesRequestSchema = z
+  .object({
+    points: z.array(lngLat).min(2).max(20),
+    /** How to travel from each point to the next. */
+    modes: z.array(legModeSchema),
+  })
+  .refine(({ points, modes }) => modes.length === points.length - 1);
+export type RoutesRequest = z.infer<typeof routesRequestSchema>;
 export const routesResponseSchema = z.object({ legs: z.array(legSchema) });
 
 export const photoSchema = z.object({

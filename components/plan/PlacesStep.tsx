@@ -4,7 +4,9 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Toy } from "@/components/toys/Toy";
 import { arrange, capacity } from "@/lib/plan/arrange";
 import type { Category } from "@/lib/plan/schema";
+import { tripName } from "@/lib/plan/trip";
 import { AddPlace } from "./AddPlace";
+import { Journey, placeLines } from "./Journey";
 import { bounce, flip, fly } from "./motion";
 import { PlaceCard } from "./PlaceCard";
 import { suggestionCount, usePlanner } from "./usePlanner";
@@ -26,7 +28,8 @@ export function PlacesStep() {
   const cards = useRef<HTMLDivElement>(null);
   const { stops, marks } = draft;
   const busy = search.status === "busy" || (stops.length === 0 && search.status === "idle");
-  const firstRun = busy && search.goal <= suggestionCount(draft.brief);
+  const { from } = search;
+  const firstRun = from === 0;
   const skipped = stops.filter((stop) => marks[stop.id] === "skip").length;
 
   const shown = stops.filter((stop) => {
@@ -143,31 +146,23 @@ export function PlacesStep() {
     ...(kept.length ? [["kept", "Kept"] as [Filter, string]] : []),
     ...(skipped ? [["skipped", "Skipped"] as [Filter, string]] : []),
   ];
-  const left = Math.max(1, search.goal - stops.length);
+  const arrived = stops.slice(from);
 
   return (
     <>
       <h1 tabIndex={-1}>Which would you enjoy?</h1>
-      {busy && (
-        <p className="lead" role="status">
-          {stops.length === 0 ? (
-            "Choosing places for you"
-          ) : (
-            <>
-              Finding places on the map: <span className="num">{stops.length}</span>
-              {search.goal > 0 && ` of ${search.goal}`}
-            </>
-          )}
-        </p>
-      )}
-      {firstRun && (
-        <div className="fly" aria-hidden>
-          <Toy name="cloud" style={{ width: 70, left: "12%", top: 12 }} />
-          <Toy name="cloud" style={{ width: 54, left: "52%", top: 4 }} />
-          <Toy name="cloud" style={{ width: 80, left: "80%", top: 8 }} />
-          <Toy name="plane" className="p" />
-        </div>
-      )}
+      <Journey
+        active={busy}
+        small={!firstRun}
+        found={arrived}
+        goal={busy ? Math.max(0, search.goal - from) : arrived.length}
+        lines={placeLines(draft.brief, tripName(draft))}
+        status={
+          arrived.length < 6
+            ? "Finding places for you."
+            : `${Math.floor(arrived.length / 6) * 6} places found so far.`
+        }
+      />
       {stops.length > 0 && (
         <div className="tools filters" role="group" aria-label="Filter places">
           {filters.map(([key, label]) => (
@@ -209,11 +204,6 @@ export function PlacesStep() {
             onHot={setHot}
           />
         ))}
-        {busy &&
-          filter === "all" &&
-          Array.from({ length: Math.min(3, left) }, (_, i) => (
-            <div key={i} className="sk" aria-hidden />
-          ))}
       </div>
       {!busy && shown.length === 0 && (
         <p className="empty">Nothing here yet. Choose another filter.</p>

@@ -18,6 +18,7 @@ import { cutLine } from "@/lib/plan/lines";
 import { groupPins, spreadPins, type Spot } from "@/lib/plan/pins";
 import type { Leg, LngLat } from "@/lib/plan/schema";
 import type { PlaceToy } from "@/lib/plan/toys";
+import { MODE_TOYS } from "./LegDialog";
 import { canMove } from "./motion";
 
 export type MapPin = {
@@ -292,9 +293,7 @@ export default function PlannerMap(props: Props) {
         if (now) {
           const { x, y } = instance.project(now.at);
           const { style } = traveler.current;
-          for (const [name, value] of Object.entries(
-            toyStyle(now.mode === "walk" ? "walker" : "car"),
-          )) {
+          for (const [name, value] of Object.entries(toyStyle(MODE_TOYS[now.mode]))) {
             style.setProperty(name, String(value));
           }
           style.transform = `translate(${x}px,${y}px) scaleX(${now.left ? -1 : 1})`;
@@ -318,7 +317,7 @@ export default function PlannerMap(props: Props) {
           );
           const shape = (coordinates: LngLat[], dim: boolean): GeoJSON.Feature => ({
             type: "Feature",
-            properties: { color: route.color, walk: leg.mode === "walk", dim },
+            properties: { color: route.color, mode: leg.mode, dim },
             geometry: { type: "LineString", coordinates },
           });
           return [
@@ -361,7 +360,7 @@ export default function PlannerMap(props: Props) {
       add(
         "route-drive",
         { "line-color": ["get", "color"], "line-width": 5.5, "line-opacity": opacity },
-        ["!", ["get", "walk"]],
+        ["!=", ["get", "mode"], "walk"],
       );
       add(
         "route-walk",
@@ -371,7 +370,18 @@ export default function PlannerMap(props: Props) {
           "line-opacity": opacity,
           "line-dasharray": [0, 1.6],
         },
-        ["get", "walk"],
+        ["==", ["get", "mode"], "walk"],
+      );
+      // Sleepers on the line, like a railway on a paper map.
+      add(
+        "route-transit",
+        {
+          "line-color": "#ffffff",
+          "line-width": 2.5,
+          "line-opacity": opacity,
+          "line-dasharray": [1.6, 2.4],
+        },
+        ["==", ["get", "mode"], "transit"],
       );
       setMap(instance);
       layout();
@@ -440,7 +450,9 @@ export default function PlannerMap(props: Props) {
     };
     fit.current = () => {
       const stops = pins.filter((pin) => !pin.maybe);
-      look.current(framed(routes.length && stops.length ? stops : pins), 15);
+      const shown = framed(routes.length && stops.length ? stops : pins);
+      // One or two places say little about a city, so keep its surroundings in view.
+      look.current(shown, shown.length < 3 ? 12.5 : 15);
     };
   });
 

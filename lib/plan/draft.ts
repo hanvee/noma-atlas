@@ -1,5 +1,14 @@
 import { z } from "zod";
-import { baseSchema, briefSchema, ideaSchema, stopSchema, type Brief, type Stop } from "./schema";
+import {
+  baseSchema,
+  briefSchema,
+  ideaSchema,
+  stopSchema,
+  travelModeSchema,
+  type Brief,
+  type Stop,
+} from "./schema";
+import { straightLineKm } from "./travel";
 
 const VERSION = 1;
 const KEY = "noma-atlas-trip";
@@ -14,6 +23,7 @@ export const emptyBrief: Brief = {
   budget: null,
   likes: [],
   note: "",
+  transport: "Best mix",
 };
 
 const arrangementSchema = z.object({
@@ -33,6 +43,8 @@ export const draftSchema = z.object({
   stops: z.array(stopSchema),
   marks: z.record(z.string(), z.enum(["keep", "skip"])),
   plan: arrangementSchema.nullable(),
+  /** How to travel between two stops, by `legId`, where the traveller chose for themselves. */
+  legModes: z.record(z.string(), travelModeSchema).default({}),
 });
 export type Draft = z.infer<typeof draftSchema>;
 
@@ -47,6 +59,7 @@ export function emptyDraft(): Draft {
     stops: [],
     marks: {},
     plan: null,
+    legModes: {},
   };
 }
 
@@ -90,6 +103,32 @@ const hasPoint = <T extends { lng: number | null; lat: number | null }>(
   item: T,
 ): item is T & { lng: number; lat: number } => item.lng !== null && item.lat !== null;
 
+/** Past this distance from its city, a place saved by an older version may be a namesake elsewhere. */
+const DOUBT_KM = 25;
+
+/**
+ * Trips saved before the app compared countries can hold a place across a border.
+ * Those far from their city lose their coordinates, so they are looked up again.
+ */
+export function doubt(stored: StoredDraft): StoredDraft {
+  const suspect = (stop: StoredDraft["stops"][number]) => {
+    const base = stored.bases[stop.base];
+    return (
+      base &&
+      !base.countryCode &&
+      hasPoint(base) &&
+      hasPoint(stop) &&
+      straightLineKm(base, stop) > DOUBT_KM
+    );
+  };
+  return stored.stops.some(suspect)
+    ? {
+        ...stored,
+        stops: stored.stops.map((s) => (suspect(s) ? { ...s, lng: null, lat: null } : s)),
+      }
+    : stored;
+}
+
 /** The saved trip if nothing needs looking up, otherwise null. */
 export function asDraft(stored: StoredDraft): Draft | null {
   const { bases, stops } = stored;
@@ -102,13 +141,14 @@ export function asDraft(stored: StoredDraft): Draft | null {
 export function fillDraft(
   stored: StoredDraft,
   points: {
-    bases: Array<{ lng: number; lat: number } | null>;
+    bases: Array<{ lng: number; lat: number; countryCode?: string } | null>;
     stops: Array<{ id: string; lng: number; lat: number }>;
   },
 ): Draft {
   const found = new Map(points.stops.map(({ id, lng, lat }) => [id, { lng, lat }]));
   const bases = stored.bases.map((base, i) => ({
     ...base,
+    countryCode: base.countryCode ?? points.bases[i]?.countryCode,
     ...(hasPoint(base) ? {} : points.bases[i]),
   }));
   const stops = stored.stops.map((stop) => ({

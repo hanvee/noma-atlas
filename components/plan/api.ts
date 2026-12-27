@@ -7,12 +7,12 @@ import {
   suggestionEventSchema,
   type Brief,
   type Base,
-  type LngLat,
+  type RoutesRequest,
   type Photo,
   type Stop,
   type SuggestionsRequest,
 } from "@/lib/plan/schema";
-import { asDraft, fillDraft, type Draft, type StoredDraft } from "@/lib/plan/draft";
+import { asDraft, doubt, fillDraft, type Draft, type StoredDraft } from "@/lib/plan/draft";
 import type { z } from "zod";
 
 /** Carries a message that can be shown as it is. */
@@ -55,8 +55,8 @@ export const fetchChanges = async (body: {
   days: Stop[][];
 }) => read(await post("/api/plan/changes", body), changesResponseSchema);
 
-export const fetchLegs = async (points: LngLat[]) =>
-  (await read(await post("/api/routes", { points }), routesResponseSchema)).legs;
+export const fetchLegs = async (request: RoutesRequest) =>
+  (await read(await post("/api/routes", request), routesResponseSchema)).legs;
 
 /** Calls `onStop` for every place as soon as it has been found on the map. */
 export async function streamSuggestions(
@@ -110,16 +110,23 @@ export function fetchPhoto({ id, name, lng, lat }: Stop): Promise<Photo | null> 
 }
 
 /** Turns a saved trip back into a usable one, looking up what couldn't be stored. */
-export async function restoreDraft(stored: StoredDraft): Promise<Draft> {
+export async function restoreDraft(saved: StoredDraft): Promise<Draft> {
+  const stored = doubt(saved);
   const ready = asDraft(stored);
   if (ready) return ready;
   const points = await read(
     await post("/api/plan/locate", {
-      bases: stored.bases.map(({ name, country, lng, lat }) => ({ name, country, lng, lat })),
+      bases: stored.bases.map(({ name, country, countryCode, lng, lat }) => ({
+        name,
+        country,
+        countryCode,
+        lng,
+        lat,
+      })),
       stops: stored.stops
         .filter((stop) => stop.lng === null)
         .slice(0, 80)
-        .map(({ id, name, base }) => ({ id, name, base })),
+        .map(({ id, name, localName, base }) => ({ id, name, localName, base })),
     }),
     locateResponseSchema,
   );

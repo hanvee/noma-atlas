@@ -17,6 +17,10 @@ const responseSchema = z.object({
         feature_type: z.string(),
         poi_category: z.array(z.string()).optional(),
         place_formatted: z.string().optional(),
+        context: z
+          .object({ country: z.object({ country_code: z.string().optional() }).optional() })
+          .optional()
+          .catch(undefined),
         bbox: z.tuple([z.number(), z.number(), z.number(), z.number()]).optional(),
       }),
     }),
@@ -66,11 +70,13 @@ export async function searchMapbox(
 
   return parsed.data.features.map(({ geometry, properties: p }) => {
     const [lng, lat] = geometry.coordinates;
+    const code = p.context?.country?.country_code;
     return {
       id: `mapbox:${p.mapbox_id}`,
       name: p.name,
       context: p.place_formatted ?? "",
       kind: kindOf(p.feature_type),
+      countryCode: code?.length === 2 ? code.toUpperCase() : undefined,
       tag: p.poi_category?.[0]?.replaceAll(" ", "_"),
       lng,
       lat,

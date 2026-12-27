@@ -17,13 +17,15 @@ import { capacity } from "@/lib/plan/arrange";
 import type { Draft } from "@/lib/plan/draft";
 import { curve } from "@/lib/plan/lines";
 import { formatCost, formatDuration, formatTime } from "@/lib/plan/schedule";
-import { basesKey, dayColor, tripText } from "@/lib/plan/trip";
+import { basesKey, dayColor, shortTravelLabel, tripText } from "@/lib/plan/trip";
 import { BasicsStep } from "./BasicsStep";
 import { DaysStep } from "./DaysStep";
 import { Dialog } from "./Dialog";
 import { FrameIcon, PlayIcon, StopIcon } from "./icons";
+import { ExportDialog } from "./ExportDialog";
 import { MotionButton } from "./MotionButton";
 import { confetti, enter } from "./motion";
+import { PlaceLink } from "./PlaceLink";
 import { PlacesStep } from "./PlacesStep";
 import type { MapHandle, MapPin, MapRoute } from "./PlannerMap";
 import { TripStep } from "./TripStep";
@@ -77,11 +79,11 @@ function StepNav({ planner }: { planner: Planner }) {
 function BottomBar({
   planner,
   onPlay,
-  onCopy,
+  onExport,
 }: {
   planner: Planner;
   onPlay: () => void;
-  onCopy: () => void;
+  onExport: () => void;
 }) {
   const { draft, step, can, go, kept, wide, playing, ideas, findIdeas } = planner;
   const { brief, bases, surprise } = draft;
@@ -189,8 +191,8 @@ function BottomBar({
     <div className="bar" role="region" aria-label="Next step">
       {progress || <span className="grow hint mut">Saved in this browser</span>}
       {wide ? (
-        <button type="button" className="btn" onClick={onCopy}>
-          Copy as text
+        <button type="button" className="btn" onClick={onExport}>
+          Export PDF
         </button>
       ) : (
         <button type="button" className="btn" onClick={onPlay}>
@@ -280,6 +282,7 @@ export function PlanFlow({ initial, token }: { initial: Draft; token: string | u
   } = planner;
   const { playing, setPlaying, toast, toastState, takeBack, kept } = planner;
   const [mapError, setMapError] = useState("");
+  const [exporting, setExporting] = useState(false);
   const [copyText, setCopyText] = useState("");
   const map = useRef<MapHandle>(null);
   const run = useRef(0);
@@ -365,10 +368,7 @@ export function PlanFlow({ initial, token }: { initial: Draft; token: string | u
             return {
               mode: leg.mode,
               line: leg.line && leg.line.length > 1 ? leg.line : curve(list[i], stop, middle),
-              label:
-                leg.minutes === null
-                  ? "Between cities"
-                  : `${formatDuration(leg.minutes)} ${leg.mode}`,
+              label: shortTravelLabel(leg),
               seconds: Math.max(1, Math.min(2.6, leg.km * 0.4 + 0.6)),
             };
           }),
@@ -409,10 +409,7 @@ export function PlanFlow({ initial, token }: { initial: Draft; token: string | u
         if (leg) {
           setHot(null);
           setPlaying({
-            text:
-              leg.minutes === null
-                ? "To the next city"
-                : `${formatDuration(leg.minutes)} ${leg.mode}`,
+            text: leg.minutes === null ? "To the next city" : shortTravelLabel(leg),
             time: null,
           });
           await map.current?.travel(d, i - 1);
@@ -592,6 +589,7 @@ export function PlanFlow({ initial, token }: { initial: Draft; token: string | u
                           : open.area}
                         , {formatDuration(open.minutes)}, {formatCost(open.cost)}
                       </small>
+                      <PlaceLink stop={open} />
                     </div>
                   </div>
                 )}
@@ -610,12 +608,12 @@ export function PlanFlow({ initial, token }: { initial: Draft; token: string | u
               <section className="list" aria-label={NAMES[step]}>
                 {step === "places" && <PlacesStep />}
                 {step === "days" && <DaysStep onPlay={play} />}
-                {step === "trip" && <TripStep onPlay={play} onCopy={copy} />}
+                {step === "trip" && <TripStep onPlay={play} onExport={() => setExporting(true)} />}
               </section>
             </div>
           </div>
         </main>
-        <BottomBar planner={planner} onPlay={() => play(null)} onCopy={copy} />
+        <BottomBar planner={planner} onPlay={() => play(null)} onExport={() => setExporting(true)} />
         <div className="toast" role="status" hidden={!toastState}>
           {toastState && (
             <>
@@ -630,6 +628,7 @@ export function PlanFlow({ initial, token }: { initial: Draft; token: string | u
             </>
           )}
         </div>
+        {exporting && <ExportDialog onCopy={copy} onClose={() => setExporting(false)} />}
         {copyText && (
           <Dialog title="Copy your trip" onClose={() => setCopyText("")}>
             <p>Your browser didn’t allow copying. Select the text below instead.</p>

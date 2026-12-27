@@ -13,10 +13,11 @@ import {
   type Visit,
 } from "@/lib/plan/schedule";
 import type { Stop } from "@/lib/plan/schema";
-import { dayColor } from "@/lib/plan/trip";
+import { dayColor, googlePlaceUrl } from "@/lib/plan/trip";
 import { AddPlace } from "./AddPlace";
 import { DayTabs } from "./DayTabs";
 import { DotsIcon, GripIcon, PlayIcon } from "./icons";
+import { LegButton, LegDialog, type Hop } from "./LegDialog";
 import { enter } from "./motion";
 import { usePlanner } from "./usePlanner";
 import { useStopDrag, type DropTarget } from "./useStopDrag";
@@ -29,6 +30,7 @@ export function DaysStep({ onPlay }: { onPlay: (day: number) => void }) {
   const { brief, bases } = draft;
   const plan = draft.plan ?? { days: [], spare: [] };
   const [adding, setAdding] = useState(false);
+  const [hop, setHop] = useState<Hop | null>(null);
   const spare = plan.spare.map((id) => byId[id]).filter(Boolean);
   const dayBases = baseOfDays(bases, brief.days);
   const perDay = capacity(brief.pace);
@@ -96,6 +98,14 @@ export function DaysStep({ onPlay }: { onPlay: (day: number) => void }) {
       onMouseEnter={() => !dragging && setHot(stop.id)}
       onFocus={() => setHot(stop.id)}
     >
+      {visit?.leg && from !== "spare" && (
+        <LegButton
+          short
+          hop={{ from: visits[from][index - 1].stop, to: stop }}
+          leg={visit.leg}
+          onOpen={setHop}
+        />
+      )}
       <button
         type="button"
         className="grip"
@@ -120,7 +130,8 @@ export function DaysStep({ onPlay }: { onPlay: (day: number) => void }) {
           value=""
           onChange={(event) => {
             const { value } = event.target;
-            if (value === "remove") remove(stop);
+            if (value === "maps") window.open(googlePlaceUrl(stop, bases), "_blank", "noopener");
+            else if (value === "remove") remove(stop);
             else if (value)
               move(stop.id, { day: value === "spare" ? "spare" : Number(value), index: null });
           }}
@@ -130,6 +141,7 @@ export function DaysStep({ onPlay }: { onPlay: (day: number) => void }) {
             (_, i) => i !== from && <option key={i} value={i}>{`Day ${i + 1}`}</option>,
           )}
           {from !== "spare" && <option value="spare">Not scheduled</option>}
+          <option value="maps">Open in Google Maps</option>
           <option value="remove">Remove from trip</option>
         </select>
       </label>
@@ -241,6 +253,7 @@ export function DaysStep({ onPlay }: { onPlay: (day: number) => void }) {
           null,
         )}
       </section>
+      {hop && <LegDialog {...hop} onClose={() => setHop(null)} />}
       {adding && <AddPlace onClose={() => setAdding(false)} />}
     </>
   );

@@ -1,4 +1,5 @@
 import { errorResponse, readBody, tooMany } from "@/lib/api";
+import { countryCodeOf } from "@/lib/geo/country";
 import { locateCity, locatePlace, mapLimit, outageGuard } from "@/lib/geo/locate";
 import { locateRequestSchema } from "@/lib/plan/schema";
 
@@ -13,18 +14,25 @@ export async function POST(request: Request) {
 
   try {
     const guard = outageGuard();
-    const bases = await mapLimit(data.bases, async ({ name, country, lng, lat }) => {
-      if (lng !== null && lat !== null) return { name, lng, lat };
-      const city = await guard(() => locateCity(name, country));
-      return city && { name, lng: city.lng, lat: city.lat };
+    const bases = await mapLimit(data.bases, async ({ lng, lat, ...city }) => {
+      if (lng !== null && lat !== null) return { ...city, lng, lat };
+      const found = await guard(() => locateCity(city.name, city.country));
+      return found && { ...city, lng: found.lng, lat: found.lat };
     });
-    const stops = await mapLimit(data.stops, async ({ id, name, base }) => {
+    const stops = await mapLimit(data.stops, async ({ id, name, localName, base }) => {
       const city = bases[base];
-      const place = city && (await guard(() => locatePlace({ name }, city)));
+      const place = city && (await guard(() => locatePlace({ id, name, localName }, city)));
       return place && { id, lng: place.lng, lat: place.lat };
     });
     return Response.json({
-      bases: bases.map((base) => base && { lng: base.lng, lat: base.lat }),
+      bases: bases.map(
+        (base) =>
+          base && {
+            lng: base.lng,
+            lat: base.lat,
+            countryCode: base.countryCode ?? countryCodeOf(base.country || base.name),
+          },
+      ),
       stops: stops.filter((stop) => stop !== null),
     });
   } catch (error) {

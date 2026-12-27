@@ -27,8 +27,9 @@ export async function POST(request: Request) {
       for (const city of cities) {
         const place = await guard(() => locateCity(city.name, city.country));
         if (!place) return null;
-        const { id, lng, lat } = place;
-        bases.push({ id, name: city.name, country: city.country, days: city.days, lng, lat });
+        const { id, lng, lat, countryCode } = place;
+        const { name, country, days } = city;
+        bases.push({ id, name, country, countryCode, days, lng, lat });
       }
       return { title: idea.title, pitch: idea.pitch, toy: idea.toy, bases };
     });

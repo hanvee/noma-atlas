@@ -11,22 +11,25 @@ import {
   travelMinutes,
 } from "@/lib/plan/schedule";
 import type { Stop } from "@/lib/plan/schema";
-import { dayColor, plural, totalCost, travelLabel, tripName } from "@/lib/plan/trip";
+import { dayColor, plural, totalCost, tripName } from "@/lib/plan/trip";
 import { ChangeBox } from "./ChangeBox";
 import { DayTabs } from "./DayTabs";
+import { LegButton, LegDialog, MapsLink, type Hop } from "./LegDialog";
 import { PlayIcon } from "./icons";
+import { PlaceLink } from "./PlaceLink";
 import { SwapDialog } from "./SwapDialog";
 import { usePlanner } from "./usePlanner";
 
 export function TripStep({
   onPlay,
-  onCopy,
+  onExport,
 }: {
   onPlay: (day: number) => void;
-  onCopy: () => void;
+  onExport: () => void;
 }) {
   const { draft, visits, hot, setHot, day, setDay, go, calm } = usePlanner();
   const [swapping, setSwapping] = useState<Stop | null>(null);
+  const [hop, setHop] = useState<Hop | null>(null);
   const { brief, bases } = draft;
   const stops = visits.flat().map((visit) => visit.stop);
   const cost = totalCost(stops);
@@ -72,11 +75,8 @@ export function TripStep({
         </div>
       </div>
       <div className="tools">
-        <button type="button" className="btn alt sm" onClick={onCopy}>
-          Copy as text
-        </button>
-        <button type="button" className="btn alt sm" onClick={() => window.print()}>
-          Print
+        <button type="button" className="btn sm" onClick={onExport}>
+          Export PDF
         </button>
         <button type="button" className="lnk" onClick={() => go("days")}>
           Rearrange
@@ -126,12 +126,16 @@ export function TripStep({
                   <Fragment key={stop.id}>
                     {leg && (
                       <li className={`leg num ${leg.mode}`}>
-                        {travelLabel(visit)}
+                        <LegButton
+                          hop={{ from: list[n - 1].stop, to: stop }}
+                          leg={leg}
+                          onOpen={setHop}
+                        />
+                        {(leg.mode === "transit" || leg.mode === "far") && (
+                          <MapsLink from={list[n - 1].stop} to={stop} />
+                        )}
                         {free > 45 && (
-                          <>
-                            <br />
-                            Free time until {formatTime(start)}
-                          </>
+                          <span className="block">Free time until {formatTime(start)}</span>
                         )}
                       </li>
                     )}
@@ -152,6 +156,7 @@ export function TripStep({
                           {formatCost(stop.cost)}
                         </small>
                         <b>{stop.name}</b>
+                        <PlaceLink stop={stop} />
                       </div>
                       <button
                         type="button"
@@ -179,6 +184,7 @@ export function TripStep({
         {estimated && " Travel times are estimated from the distance."}
         {between && " Travel between cities isn’t counted."}
       </p>
+      {hop && <LegDialog {...hop} onClose={() => setHop(null)} />}
       {swapping && <SwapDialog stop={swapping} onClose={() => setSwapping(null)} />}
     </>
   );
