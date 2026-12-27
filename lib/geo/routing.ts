@@ -1,8 +1,8 @@
 import "server-only";
 import { cacheLife } from "next/cache";
 import { z } from "zod";
-import type { Leg, LngLat } from "@/lib/plan/schema";
-import { estimateLeg, legMode } from "@/lib/plan/travel";
+import type { Leg, LngLat, RoutesRequest } from "@/lib/plan/schema";
+import { estimateLeg, TAXI_WAIT_MIN } from "@/lib/plan/travel";
 
 const ORS_URL = "https://api.heigit.org/openrouteservice/v2/directions";
 const PROFILE = { walk: "foot-walking", drive: "driving-car" } as const;
@@ -44,7 +44,8 @@ async function fetchRoute(mode: "walk" | "drive", points: LngLat[]): Promise<Leg
   return segments.map((segment, i) => ({
     mode,
     km: segment.distance / 1000,
-    minutes: Math.max(1, Math.round(segment.duration / 60)),
+    minutes:
+      Math.max(1, Math.round(segment.duration / 60)) + (mode === "drive" ? TAXI_WAIT_MIN : 0),
     estimated: false,
     line: feature.geometry.coordinates
       .slice(marks[i], marks[i + 1] + 1)
@@ -56,13 +57,14 @@ async function fetchRoute(mode: "walk" | "drive", points: LngLat[]): Promise<Leg
  * Travel between consecutive points. Neighbouring legs with the same mode share one request.
  * Without a key, or when routing fails, legs fall back to a straight-line estimate.
  */
-export async function routeLegs(points: LngLat[]): Promise<Leg[]> {
-  const estimates = points.slice(1).map((to, i) => estimateLeg(point(points[i]), point(to)));
+export async function routeLegs({ points, modes }: RoutesRequest): Promise<Leg[]> {
+  const estimates = points
+    .slice(1)
+    .map((to, i) => estimateLeg(point(points[i]), point(to), modes[i]));
   if (!process.env.OPENROUTESERVICE_API_KEY || Date.now() < pausedUntil) return estimates;
 
   const runs: Array<{ mode: Leg["mode"]; from: number; to: number }> = [];
-  estimates.forEach((_, i) => {
-    const mode = legMode(point(points[i]), point(points[i + 1]));
+  estimates.forEach(({ mode }, i) => {
     const last = runs.at(-1);
     if (last?.mode === mode) last.to = i + 1;
     else runs.push({ mode, from: i, to: i + 1 });
@@ -70,7 +72,8 @@ export async function routeLegs(points: LngLat[]): Promise<Leg[]> {
 
   const routed = await Promise.all(
     runs.map(async ({ mode, from, to }) => {
-      if (mode === "far") return estimates.slice(from, to);
+      // Public transport needs a timetable, which this service doesn't have.
+      if (mode === "far" || mode === "transit") return estimates.slice(from, to);
       try {
         const legs = await fetchRoute(mode, points.slice(from, to + 1));
         return legs.length === to - from ? legs : estimates.slice(from, to);

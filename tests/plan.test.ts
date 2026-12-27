@@ -12,13 +12,24 @@ import {
 } from "../lib/plan/arrange";
 import { objectReader } from "../lib/ai/partial";
 import { applyChanges, ChangeError } from "../lib/plan/changes";
-import { asDraft, deserialize, emptyDraft, fillDraft, serialize } from "../lib/plan/draft";
+import { asDraft, deserialize, doubt, emptyDraft, fillDraft, serialize } from "../lib/plan/draft";
 import { curve, cutLine } from "../lib/plan/lines";
 import { groupPins, spreadPins } from "../lib/plan/pins";
 import { sameName } from "../lib/plan/names";
 import { formatDuration, formatTime, isOverfull, schedule } from "../lib/plan/schedule";
 import type { Base, Stop } from "../lib/plan/schema";
-import { estimateLeg } from "../lib/plan/travel";
+import { addDays, addMonths, monthWeeks, rangeLabel, weekendStart } from "../lib/plan/calendar";
+import { estimateLeg, legId, recommend } from "../lib/plan/travel";
+import { pickPlace, SURE } from "../lib/geo/pick";
+import { countryCodeOf, inSameCountry } from "../lib/geo/country";
+import {
+  exportFileName,
+  googleMapsUrl,
+  googlePlaceUrl,
+  googleRouteUrl,
+  tripText,
+} from "../lib/plan/trip";
+import { sketch } from "../lib/plan/sketch";
 
 const kyoto: Base = {
   id: "R1",
@@ -157,7 +168,7 @@ test("long hops between cities have no invented time", () => {
   const tokyo = stop("t", 139.69, 35.68);
   assert.equal(estimateLeg(west[0], tokyo).minutes, null);
   assert.equal(estimateLeg(west[0], west[1]).mode, "walk");
-  assert.equal(estimateLeg(west[0], east[0]).mode, "drive");
+  assert.equal(estimateLeg(west[0], east[0]).mode, "transit");
 });
 
 test("moving a stop changes only its place", () => {
@@ -322,4 +333,238 @@ test("places are shared between cities by days", () => {
   assert.deepEqual(share([3, 1], 20), [15, 5]);
   assert.deepEqual(share([1, 1, 1], 20), [7, 7, 6]);
   assert.deepEqual(share([9, 1], 4), [3, 1]);
+});
+
+test("calendar months, leap years and year ends", () => {
+  const weeks = monthWeeks("2027-02");
+  assert.equal(weeks.length, 4, "February 2027 starts on a Monday and fills four weeks");
+  assert.equal(weeks[0][0], "2027-02-01");
+  assert.deepEqual(monthWeeks("2027-01")[0].slice(3, 6), [null, "2027-01-01", "2027-01-02"]);
+  assert.equal(monthWeeks("2028-02").flat().filter(Boolean).length, 29);
+  assert.equal(addMonths("2027-01-31", 1), "2027-02-28");
+  assert.equal(addMonths("2027-01-15", -1), "2026-12-15");
+  assert.equal(addDays("2026-12-31", 1), "2027-01-01");
+  assert.equal(rangeLabel("2026-12-31", 3), "Thu, Dec 31 to Sat, Jan 2");
+  assert.equal(rangeLabel("2027-01-09", 1), "Sat, Jan 9");
+});
+
+test("weekends start in the future", () => {
+  assert.equal(weekendStart("2026-12-29", 2), "2027-01-02");
+  assert.equal(weekendStart("2026-12-29", 3), "2027-01-01");
+  assert.equal(weekendStart("2026-12-26", 3), "2026-12-26", "Saturday: leave today");
+  assert.equal(weekendStart("2026-12-27", 3), "2026-12-27", "Sunday: leave today");
+  assert.equal(weekendStart("2026-12-26", 3, 1), "2027-01-01");
+});
+
+/** A point this many road kilometres north of the first stop. */
+const kmAway = (km: number) => ({ lng: 135.7, lat: 35 + km / 1.3 / 111.195 });
+const here = { lng: 135.7, lat: 35 };
+const way = (km: number, preference?: Parameters<typeof recommend>[2]) =>
+  recommend(here, kmAway(km), preference).mode;
+
+test("the best way to travel follows distance and preference", () => {
+  assert.deepEqual(
+    [1.9, 2.1, 10, 20, 31].map((km) => way(km)),
+    ["walk", "transit", "transit", "drive", "transit"],
+  );
+  assert.deepEqual(
+    [0.9, 1.1, 20].map((km) => way(km, "Public transport")),
+    ["walk", "transit", "transit"],
+  );
+  assert.deepEqual(
+    [3.9, 4.1].map((km) => way(km, "Mostly walking")),
+    ["walk", "transit"],
+  );
+  assert.deepEqual(
+    [0.9, 1.1].map((km) => way(km, "Mostly taxi")),
+    ["walk", "drive"],
+  );
+  assert.equal(way(500, "Mostly taxi"), "far");
+  assert.match(recommend(here, kmAway(20)).reason, /saves about (1[5-9]|2\d)/);
+});
+
+test("travel choices are saved, and older trips still open", () => {
+  const id = legId(west[0], east[0]);
+  const draft = {
+    ...emptyDraft(),
+    bases: [kyoto],
+    stops: [west[0], east[0]],
+    legModes: { [id]: "walk" as const },
+  };
+  assert.deepEqual(asDraft(deserialize(serialize(draft))!)?.legModes, { [id]: "walk" });
+  const old = JSON.parse(serialize(draft));
+  delete old.legModes;
+  delete old.brief.transport;
+  const opened = asDraft(deserialize(JSON.stringify(old))!);
+  assert.deepEqual(opened?.legModes, {});
+  assert.equal(opened?.brief.transport, "Best mix");
+});
+
+test("Google Maps gets both places and the way of travelling", () => {
+  const url = new URL(googleMapsUrl(west[0], east[0]));
+  assert.equal(url.origin + url.pathname, "https://www.google.com/maps/dir/");
+  assert.deepEqual(Object.fromEntries(url.searchParams), {
+    api: "1",
+    origin: "35.016,135.67",
+    destination: "35,135.785",
+    travelmode: "transit",
+  });
+});
+
+test("the copied trip says how to travel", () => {
+  const draft = { ...emptyDraft(), bases: [kyoto] };
+  assert.match(
+    tripText(draft, [schedule([west[0], east[0]])]),
+    /About \d+ min by public transport/,
+  );
+});
+
+test("a place across the border is refused, even with the right name", () => {
+  const singapore = { name: "Singapore", country: "", countryCode: undefined };
+  const at = (context: string, countryCode?: string) => ({ context, countryCode });
+  assert.equal(inSameCountry(at("Riau Islands, Indonesia", "ID"), singapore), false);
+  assert.equal(inSameCountry(at("80300, Malaysia", "MY"), singapore), false);
+  assert.equal(inSameCountry(at("Singapore", "SG"), singapore), true);
+  assert.equal(inSameCountry(at("Kallang, Singapore 208893"), singapore), true);
+  assert.equal(inSameCountry(at("29416, Indonesia"), singapore), false);
+  const rome = { name: "Rome", country: "Italy" };
+  assert.equal(inSameCountry(at("Vatican City", "VA"), rome), true);
+  assert.equal(inSameCountry(at("Lazio, Italy", "IT"), rome), true);
+  assert.equal(countryCodeOf("Japan"), "JP");
+  assert.equal(countryCodeOf("Nowhere"), undefined);
+});
+
+test("every place links to its own page in Google Maps", () => {
+  const query = (name: string, base: Base) =>
+    new URL(googlePlaceUrl({ name, base: 0 }, [base])).searchParams.get("query");
+  assert.equal(query("Kinkaku-ji", kyoto), "Kinkaku-ji, Kyoto, Japan");
+  const singapore = { ...kyoto, name: "Singapore", country: "Singapore" };
+  assert.equal(query("Lau Pa Sat", singapore), "Lau Pa Sat, Singapore");
+});
+
+test("the right namesake wins: country, then name, then the search order", () => {
+  const place = (id: string, name: string, lng: number, lat: number, countryCode: string) => ({
+    id,
+    name,
+    lng,
+    lat,
+    countryCode,
+    context: "",
+    kind: "other" as const,
+  });
+  const singapore = { name: "Singapore", country: "Singapore", lng: 103.8519, lat: 1.2899 };
+  const mosques = [
+    place("island", "Sultan Mosque", 104.42, 0.925, "ID"),
+    place("right", "Masjid Sultan (Sultan Mosque)", 103.859, 1.3023, "SG"),
+  ];
+  assert.equal(pickPlace(mosques, { name: "Sultan Mosque" }, singapore)?.place.id, "right");
+  assert.equal(pickPlace(mosques.slice(0, 1), { name: "Sultan Mosque" }, singapore), null);
+
+  const rome = { name: "Rome", country: "Italy", countryCode: "IT", lng: 12.4964, lat: 41.9028 };
+  const churches = [
+    place("chains", "Saint Peter in Chains", 12.4932, 41.8938, "IT"),
+    place("basilica", "Saint Peter’s Basilica", 12.4534, 41.9022, "VA"),
+  ];
+  assert.equal(pickPlace(churches, { name: "Saint Peter's Basilica" }, rome)?.place.id, "basilica");
+
+  const paris = { name: "Paris", country: "France", countryCode: "FR", lng: 2.3522, lat: 48.8566 };
+  const wanted = { name: "Notre-Dame Cathedral", localName: "Cathédrale Notre-Dame de Paris" };
+  const vague = pickPlace([place("church", "notre dame", 2.351, 48.846, "FR")], wanted, paris)!;
+  const exact = pickPlace(
+    [place("real", "Notre-Dame de Paris", 2.35, 48.853, "FR")],
+    wanted,
+    paris,
+  )!;
+  assert.ok(vague.score < SURE, "a name with a missing word is not certain");
+  assert.ok(exact.score > vague.score);
+
+  const bouillons = [
+    {
+      ...place("suburb", "Bouillon Chartier", 2.438, 48.879, "FR"),
+      context: "Romainville, France",
+    },
+    { ...place("city", "Le Bouillon Chartier", 2.343, 48.872, "FR"), context: "Paris, France" },
+  ];
+  assert.equal(pickPlace(bouillons, { name: "Bouillon Chartier" }, paris)?.place.id, "city");
+
+  const arenas = [
+    place("landmark", "Colosseum", 12.4922, 41.8902, "IT"),
+    place("hotel", "Colosseum", 12.4965, 41.9027, "IT"),
+  ];
+  assert.equal(pickPlace(arenas, { name: "Colosseum" }, rome)?.place.id, "landmark");
+
+  const kyotoCity = { ...kyoto, countryCode: "JP" };
+  const twins = [
+    place("far", "Hachiman Shrine", 135.768, 35.5, "JP"),
+    place("near", "Hachiman Shrine", 135.77, 35.02, "JP"),
+  ];
+  assert.equal(pickPlace(twins, { name: "Hachiman Shrine" }, kyotoCity)?.place.id, "near");
+});
+
+test("older trips look up places far from their city again", () => {
+  const far = stop("W1", 136.3, 35.3);
+  const draft = { ...emptyDraft(), bases: [kyoto], stops: [west[0], far] };
+  const checked = doubt(deserialize(serialize(draft))!);
+  assert.deepEqual(
+    checked.stops.map((s) => s.lng),
+    [west[0].lng, null],
+  );
+  const filled = fillDraft(checked, {
+    bases: [{ lng: 0, lat: 0, countryCode: "JP" }],
+    stops: [{ id: "W1", lng: 135.7, lat: 35 }],
+  });
+  assert.equal(filled.bases[0].lng, kyoto.lng, "known cities stay where they are");
+  assert.equal(filled.stops[1].lng, 135.7);
+  assert.equal(doubt(deserialize(serialize(filled))!).stops[1].lng, 135.7, "only once");
+});
+
+test("the route sketch keeps directions, stays in its box and never overlaps", () => {
+  const box = { width: 500, height: 176, pad: 32, gap: 40 };
+  const [west, east, north] = sketch(
+    [
+      { lng: 135.7, lat: 35 },
+      { lng: 135.8, lat: 35 },
+      { lng: 135.75, lat: 35.05 },
+    ],
+    box,
+  );
+  assert.ok(west.x < north.x && north.x < east.x);
+  assert.ok(north.y < west.y, "north is up");
+
+  // Crowded, identical and far apart stops, the last ones across the date line.
+  const crowds = [
+    Array.from({ length: 12 }, (_, i) => ({ lng: 103.85 + (i % 3) * 1e-5, lat: 1.3 })),
+    [...Array(6)].map((_, i) => ({ lng: i < 5 ? 135.7 : 139.7, lat: i < 5 ? 35 : 35.6 })),
+    [
+      { lng: 179.99, lat: -17 },
+      { lng: -179.99, lat: -17 },
+    ],
+  ];
+  for (const stops of crowds) {
+    const points = sketch(stops, box);
+    points.forEach((a, i) => {
+      assert.ok(a.x >= 31 && a.x <= 469 && a.y >= 31 && a.y <= 145, JSON.stringify(a));
+      for (const b of points.slice(i + 1)) assert.ok(Math.hypot(a.x - b.x, a.y - b.y) > 30);
+    });
+  }
+  assert.ok(sketch(crowds[2], box)[0].x < sketch(crowds[2], box)[1].x);
+  assert.deepEqual(sketch([], box), []);
+  assert.deepEqual(sketch([{ lng: 1, lat: 2 }], box), [{ x: 250, y: 88 }]);
+});
+
+test("exported files have safe names and links without coordinates", () => {
+  const draft = emptyDraft();
+  const named = (name: string, days: number) =>
+    exportFileName({
+      ...draft,
+      brief: { ...draft.brief, days },
+      bases: [{ ...kyoto, name }],
+    });
+  assert.equal(named("Kyoto", 3), "noma-atlas-kyoto-3-days.pdf");
+  assert.equal(named("São Paulo / Río", 1), "noma-atlas-sao-paulo-rio-1-day.pdf");
+  assert.equal(named("東京", 2), "noma-atlas-東京-2-days.pdf");
+  const url = new URL(googleRouteUrl(stop("a", 1, 2), stop("b", 3, 4), "transit", [kyoto]));
+  assert.equal(url.searchParams.get("travelmode"), "transit");
+  assert.equal(url.searchParams.get("origin"), `${stop("a", 1, 2).name}, Kyoto, Japan`);
+  assert.doesNotMatch(url.search, /1%2C2|2%2C1/);
 });

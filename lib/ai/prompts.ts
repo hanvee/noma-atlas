@@ -14,6 +14,7 @@ export const PLACE_RULES = `For each place:
 - minutes: a typical visit length. cost: estimated USD per person, 0 if free.
 - when: "any" for most places. "evening" for dinner, bars and night views. "morning" for at most one place in six, only when arriving early makes a real difference.
 - toy: the picture that suits the place best.
+Every place must be in the same country as its city, never across a border, even when the border is close.
 Name one single place each time, never a district tour, a chain, a hotel or an airport. For food, choose well-known, long-running restaurants, cafes and food markets that a map is sure to know.`;
 
 export const placeShape = z.object({
@@ -58,6 +59,13 @@ export function describeBrief(brief: Brief) {
     `Travellers: ${brief.who}.`,
     `Spending: ${brief.spend.toLowerCase()}${brief.budget ? `, about $${brief.budget} per person in total for activities and food` : ""}.`,
     brief.startDate && `Starts on ${brief.startDate}; suit the season.`,
+    {
+      "Best mix": "",
+      "Public transport":
+        "They get around by public transport: choose places near a station or stop.",
+      "Mostly walking": "They mostly walk: choose places close to each other.",
+      "Mostly taxi": "",
+    }[brief.transport],
     brief.likes.length > 0 && `They like: ${brief.likes.join(", ")}.`,
     brief.note.trim() && `Their own note, to be respected: "${brief.note.trim()}"`,
   ]
@@ -66,7 +74,12 @@ export function describeBrief(brief: Brief) {
 }
 
 export const describeBases = (bases: Base[]) =>
-  bases.map((base, i) => `${i}: ${base.name}, ${base.country} (${base.days} days)`).join("\n");
+  bases
+    .map(
+      (base, i) =>
+        `${i}: ${base.name}${base.country && base.country !== base.name ? `, ${base.country}` : ""} (${base.days} days)`,
+    )
+    .join("\n");
 
 export const placeListShape = z.object({
   places: z.array(placeShape.extend({ city: z.number() })),

@@ -17,6 +17,7 @@ export async function findStop(
   return {
     id: match.id,
     name: place.name,
+    localName: place.localName || undefined,
     area: area && area !== city ? area : city,
     base,
     category: place.category,

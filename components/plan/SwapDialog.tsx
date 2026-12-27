@@ -8,6 +8,7 @@ import type { Stop } from "@/lib/plan/schema";
 import { straightLineKm } from "@/lib/plan/travel";
 import { messageOf, streamSuggestions } from "./api";
 import { Dialog } from "./Dialog";
+import { PlaceLink } from "./PlaceLink";
 import { usePlanner } from "./usePlanner";
 
 export function SwapDialog({ stop, onClose }: { stop: Stop; onClose: () => void }) {
@@ -94,6 +95,7 @@ export function SwapDialog({ stop, onClose }: { stop: Stop; onClose: () => void 
                 {formatCost(option.cost)}, {straightLineKm(stop, option).toFixed(1)}&nbsp;km away
               </small>
               {option.why && <small className="block">{option.why}</small>}
+              <PlaceLink stop={option} />
             </div>
             <button
               type="button"

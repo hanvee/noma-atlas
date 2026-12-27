@@ -6,6 +6,7 @@ import { Toy } from "@/components/toys/Toy";
 import { formatCost, formatDuration } from "@/lib/plan/schedule";
 import type { Photo, Stop } from "@/lib/plan/schema";
 import { fetchPhoto } from "./api";
+import { PlaceLink } from "./PlaceLink";
 
 type Props = {
   stop: Stop;
@@ -73,6 +74,7 @@ export const PlaceCard = memo(function PlaceCard({
             .join(", ")}
         </small>
         <p className="sm">{stop.why}</p>
+        <PlaceLink stop={stop} />
         {photo && (
           <a className="credit" href={photo.page} target="_blank" rel="noreferrer">
             Photo: {photo.credit}, {photo.license}

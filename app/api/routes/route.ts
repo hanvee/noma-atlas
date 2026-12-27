@@ -8,7 +8,7 @@ export async function POST(request: Request) {
   const limited = tooMany(request, "routes", 200);
   if (limited) return limited;
   try {
-    return Response.json({ legs: await routeLegs(data.points) });
+    return Response.json({ legs: await routeLegs(data) });
   } catch (error) {
     return errorResponse(error);
   }

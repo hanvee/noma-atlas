@@ -4,10 +4,12 @@ import { useRef } from "react";
 import { SearchBox } from "@/components/map/SearchBox";
 import { Toy } from "@/components/toys/Toy";
 import { capacity } from "@/lib/plan/arrange";
-import { LIKES, MAX_DAYS, PACES, SPENDING, WHO, type Brief } from "@/lib/plan/schema";
+import { LIKES, PACES, SPENDING, TRANSPORT, WHO, type Brief } from "@/lib/plan/schema";
 import type { Toy as ToyName } from "@/lib/plan/toys";
 import { basesKey, plural, tripName } from "@/lib/plan/trip";
 import type { Place } from "@/lib/places";
+import { DatePicker, DayCount } from "./DatePicker";
+import { Journey } from "./Journey";
 import { bounce } from "./motion";
 import { LIKE_TOYS, PACE_TOYS, SPEND_TOYS, Suitcase, WHO_TOYS } from "./Suitcase";
 import { usePlanner } from "./usePlanner";
@@ -17,6 +19,7 @@ const KYOTO: Place = {
   name: "Kyoto",
   context: "Kyoto Prefecture, Japan",
   kind: "city",
+  countryCode: "JP",
   lng: 135.7681441,
   lat: 35.0115754,
 };
@@ -39,6 +42,25 @@ const FOR: Record<Brief["who"], string> = {
   Family: "for the family",
   Friends: "with friends",
 };
+
+const TRANSPORT_TOYS: Record<Brief["transport"], ToyName> = {
+  "Best mix": "star",
+  "Public transport": "train",
+  "Mostly walking": "walker",
+  "Mostly taxi": "car",
+};
+const WAY_NOTES: Record<Brief["transport"], string> = {
+  "Best mix": "Best value for your time",
+  "Public transport": "Trains, metro and buses",
+  "Mostly walking": "Up to an hour on foot",
+  "Mostly taxi": "Walk only when it’s close",
+};
+const ideaLines = (brief: Brief) => [
+  "Thinking of three trips for you",
+  brief.destination ? `Looking around ${brief.destination}` : "Spinning the globe",
+  `Fitting it into ${plural(brief.days, "day")}`,
+  "Checking that each city is on the map",
+];
 
 function Tiles<T extends string>({
   legend,
@@ -138,19 +160,12 @@ export function BasicsStep() {
 
           {wide && (
             <div ref={ideasTop} className="ideabox" style={{ marginTop: 22 }}>
-              {ideas.status === "busy" ? (
-                <>
-                  <p role="status">
-                    <b>Thinking of three trips for you.</b>{" "}
-                    <span className="mut">This takes up to half a minute.</span>
-                  </p>
-                  <div className="ideas" aria-hidden>
-                    {[0, 1, 2].map((i) => (
-                      <div key={i} className="sk" />
-                    ))}
-                  </div>
-                </>
-              ) : draft.ideas.length > 0 ? (
+              <Journey
+                active={ideas.status === "busy"}
+                lines={ideaLines(brief)}
+                status="Thinking of three trips for you. This can take up to half a minute."
+              />
+              {ideas.status === "busy" ? null : draft.ideas.length > 0 ? (
                 <>
                   <p>
                     <b>Pick a starting point.</b>{" "}
@@ -200,38 +215,14 @@ export function BasicsStep() {
         <div className="two">
           <fieldset>
             <legend>How long?</legend>
-            <div className="count">
-              <button
-                type="button"
-                aria-label="One day fewer"
-                disabled={brief.days <= 1}
-                onClick={() => updateBrief({ days: brief.days - 1 })}
-              >
-                −
-              </button>
-              <b className="num" aria-live="polite">
-                {plural(brief.days, "day")}
-              </b>
-              <button
-                type="button"
-                aria-label="One day more"
-                disabled={brief.days >= MAX_DAYS}
-                onClick={() => updateBrief({ days: brief.days + 1 })}
-              >
-                +
-              </button>
-            </div>
+            <DayCount days={brief.days} onDays={(days) => updateBrief({ days })} />
           </fieldset>
           <fieldset>
-            <label className="lab" htmlFor="start">
-              Starting when? <span className="opt1">Optional</span>
-            </label>
-            <input
-              id="start"
-              className="inp"
-              type="date"
-              value={brief.startDate}
-              onChange={(event) => updateBrief({ startDate: event.target.value })}
+            <DatePicker
+              start={brief.startDate}
+              days={brief.days}
+              onStart={(startDate) => updateBrief({ startDate })}
+              onDays={(days) => updateBrief({ days })}
             />
           </fieldset>
         </div>
@@ -251,6 +242,15 @@ export function BasicsStep() {
           toys={PACE_TOYS}
           note={(pace) => `${capacity(pace)} stops a day`}
           onPick={(pace) => updateBrief({ pace })}
+        />
+        <Tiles
+          legend="How do you like to get around?"
+          four
+          options={TRANSPORT}
+          value={brief.transport}
+          toys={TRANSPORT_TOYS}
+          note={(way) => WAY_NOTES[way]}
+          onPick={(transport) => updateBrief({ transport })}
         />
         <fieldset>
           <legend>What do you like?</legend>

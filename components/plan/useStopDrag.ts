@@ -173,7 +173,7 @@ export function useStopDrag(onDrop: (id: string, target: DropTarget) => void) {
 
   const start = useCallback((id: string, event: ReactPointerEvent<HTMLElement>) => {
     const from = event.target as HTMLElement;
-    if (event.button !== 0 || from.closest(".mv")) return;
+    if (event.button !== 0 || from.closest(".mv, .legb")) return;
     if (event.pointerType !== "mouse" && !from.closest(".grip")) return;
     drag.current = {
       id,

@@ -32,6 +32,7 @@ const brief = (patch: Partial<Brief>): Brief => ({
   budget: null,
   likes: [],
   note: "",
+  transport: "Best mix",
   ...patch,
 });
 const base = (name: string, country: string, days: number): Base => ({

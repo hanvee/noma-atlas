@@ -5,7 +5,7 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 import { Toy } from "@/components/toys/Toy";
 import { clearDraft, emptyDraft, loadDraft, type Draft } from "@/lib/plan/draft";
-import { placeSchema, type Place } from "@/lib/places";
+import { countryOf, placeSchema, type Place } from "@/lib/places";
 import { messageOf, restoreDraft } from "./api";
 
 const PlanFlow = dynamic(() => import("./PlanFlow").then((module) => module.PlanFlow), {
@@ -36,14 +36,14 @@ function placeFrom(value: string | null): Place | null {
 
 function withDestination(draft: Draft, place: Place): Draft {
   const isCity = place.kind === "city" || place.kind === "other";
-  const { id, name, lng, lat } = place;
-  const country = place.context.split(", ").at(-1) ?? "";
+  const { id, name, countryCode, lng, lat } = place;
+  const country = countryOf(place);
   return {
     ...draft,
     surprise: false,
     ideas: [],
     brief: { ...draft.brief, destination: name },
-    bases: isCity ? [{ id, name, country, days: draft.brief.days, lng, lat }] : [],
+    bases: isCity ? [{ id, name, country, countryCode, days: draft.brief.days, lng, lat }] : [],
   };
 }
 
