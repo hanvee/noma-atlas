@@ -1,5 +1,12 @@
 import type { Draft } from "./draft";
-import { dayLabel, formatCost, formatDuration, formatTime, type Visit } from "./schedule";
+import {
+  arrivalLabel,
+  dayLabel,
+  formatCost,
+  formatDuration,
+  formatTime,
+  type Visit,
+} from "./schedule";
 import type { Base, Leg, Stop } from "./schema";
 
 export const DAY_COLORS = ["#0069e0", "#b83c14", "#187349", "#7440c4", "#181d27"];
@@ -104,7 +111,9 @@ export function exportFileName(draft: Draft) {
 export function tripText(draft: Draft, days: Visit[][]) {
   const stops = days.flat().map((visit) => visit.stop);
   const lines = days.map((visits, i) => {
-    const date = dayLabel(draft.brief.startDate, i);
+    const facts = [dayLabel(draft.brief.startDate, i), arrivalLabel(draft.brief, i)].filter(
+      Boolean,
+    );
     const list = visits.flatMap(({ stop, start, leg }) => {
       return [
         ...(leg ? [`       ${travelLabel(leg)}`] : []),
@@ -112,7 +121,7 @@ export function tripText(draft: Draft, days: Visit[][]) {
         `       ${googlePlaceUrl(stop, draft.bases)}`,
       ];
     });
-    return [`Day ${i + 1}${date ? `, ${date}` : ""}`, ...(list.length ? list : ["Free day"])].join(
+    return [["Day " + (i + 1), ...facts].join(", "), ...(list.length ? list : ["Free day"])].join(
       "\n",
     );
   });

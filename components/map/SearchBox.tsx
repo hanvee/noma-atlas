@@ -18,11 +18,12 @@ const kindLabel: Record<Place["kind"], string> = {
   other: "",
 };
 
-/** Finds cities and countries or, with `near`, places around a city. */
+/** Finds cities and countries, only cities with `country`, or places around a city with `near`. */
 export function SearchBox({
   onSelect,
   onEdit,
   near,
+  country,
   initial = "",
   id,
   label,
@@ -33,6 +34,7 @@ export function SearchBox({
   /** The text no longer matches the chosen place. */
   onEdit?: () => void;
   near?: { lng: number; lat: number };
+  country?: { name: string; code?: string };
   initial?: string;
   id?: string;
   /** Read out when there is no visible label pointing at `id`. */
@@ -50,6 +52,8 @@ export function SearchBox({
   const [active, setActive] = useState(-1);
   const [retry, setRetry] = useState(0);
   const text = query.trim();
+  const countryName = country?.name;
+  const code = country?.code;
   const around = near && `${near.lng.toFixed(5)},${near.lat.toFixed(5)}`;
 
   useEffect(() => {
@@ -58,14 +62,18 @@ export function SearchBox({
     const timer = setTimeout(async () => {
       setStatus({ kind: "loading" });
       try {
-        const params = new URLSearchParams({ q: text, ...(around && { near: around }) });
+        const params = new URLSearchParams({
+          q: text,
+          ...(around && { near: around }),
+          ...(countryName && { country: countryName, ...(code && { code }) }),
+        });
         const response = await fetch(`/api/geocode?${params}`, { signal: controller.signal });
         const body = (await response.json()) as { error?: string };
         if (!response.ok) {
           setStatus({ kind: "error", message: body.error ?? "Search failed." });
           return;
         }
-        setStatus({ kind: "done", places: geocodeResponseSchema.parse(body).places });
+        setStatus({ kind: "done", ...geocodeResponseSchema.parse(body) });
         setActive(-1);
       } catch (error) {
         if (controller.signal.aborted) return;
@@ -82,7 +90,7 @@ export function SearchBox({
       controller.abort();
       clearTimeout(timer);
     };
-  }, [text, retry, around, open]);
+  }, [text, retry, around, countryName, code, open]);
 
   const places = status.kind === "done" ? status.places : [];
   const showing = open && text.length >= 2 && status.kind !== "idle";

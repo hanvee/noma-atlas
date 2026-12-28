@@ -59,6 +59,8 @@ type Props = {
   showLegLabels: boolean;
   traveling: boolean;
   grouping: boolean;
+  /** Shows a whole country with its cities instead of one city. */
+  country?: boolean;
   wide: boolean;
   calm: boolean;
   /** Height of the sheet that covers the bottom of the map. */
@@ -68,6 +70,7 @@ type Props = {
 
 const SOURCE = "trip-routes";
 const PITCH = 40;
+const COUNTRY_ZOOM = 4;
 const EMPTY: GeoJSON.FeatureCollection = { type: "FeatureCollection", features: [] };
 
 /** Leaves out a few far-away places, so they don't make everything else tiny. */
@@ -110,18 +113,20 @@ function viewOf(pins: MapPin[], map: mapboxgl.Map, padding: Padding, maxZoom: nu
   };
 }
 
+const isOnScreen = (x: number, y: number) => Math.abs(x) < 1e5 && Math.abs(y) < 1e5;
+
 type Group = { key: string; ids: string[]; lng: number; lat: number };
 
 export default function PlannerMap(props: Props) {
   const { ref, token, center, pins, routes, frame, hot, onHot, showLegLabels, traveling } = props;
-  const { grouping, wide, calm, covered } = props;
+  const { grouping, country = false, wide, calm, covered } = props;
   const holder = useRef<HTMLDivElement>(null);
   const overlay = useRef<HTMLDivElement>(null);
   const stems = useRef<SVGSVGElement>(null);
   const traveler = useRef<HTMLElement>(null);
   const [map, setMap] = useState<mapboxgl.Map | null>(null);
   const [groups, setGroups] = useState<Group[]>([]);
-  const [first] = useState(center);
+  const [first] = useState({ ...center, zoom: country ? COUNTRY_ZOOM : 11 });
   const grouped = useMemo(() => new Set(groups.flatMap((group) => group.ids)), [groups]);
 
   // Values the drawing loop reads. They are refreshed after every render.
@@ -151,7 +156,7 @@ export default function PlannerMap(props: Props) {
         },
       },
       center: [first.lng, first.lat],
-      zoom: 11,
+      zoom: first.zoom,
       pitch: PITCH,
       maxPitch: 60,
       attributionControl: false,
@@ -167,11 +172,12 @@ export default function PlannerMap(props: Props) {
     function layout() {
       const { pins, wide, grouping, hot, covered, showLegLabels } = live.current;
       const { clientWidth: width, clientHeight: height } = instance.getContainer();
-      const spots: Spot[] = pins.map((pin) => ({
-        id: pin.id,
-        small: pin.maybe,
-        ...(({ x, y }) => ({ x, y }))(instance.project([pin.lng, pin.lat])),
-      }));
+      const spots = pins
+        .map((pin): Spot => {
+          const { x, y } = instance.project([pin.lng, pin.lat]);
+          return { id: pin.id, small: pin.maybe, x, y };
+        })
+        .filter(({ x, y }) => isOnScreen(x, y));
 
       let next: Group[] = [];
       if (grouping && instance.getZoom() < 15.5) {
@@ -242,6 +248,9 @@ export default function PlannerMap(props: Props) {
         const offset = offsets.current.get(pin.id);
         if (!element) continue;
         const { x, y } = instance.project([pin.lng, pin.lat]);
+        // A city on the far side of the globe has no place on the screen.
+        element.hidden = !isOnScreen(x, y);
+        if (element.hidden) continue;
         if (offset) {
           const step = calm ? 1 : 0.22;
           offset.x += (offset.toX - offset.x) * step;
@@ -446,9 +455,16 @@ export default function PlannerMap(props: Props) {
       const duration = calm ? 0 : 900;
       if (shown.length) map.easeTo({ ...viewOf(shown, map, padding, maxZoom), duration });
       else
-        map.easeTo({ center: [center.lng, center.lat], zoom: 11, pitch: PITCH, padding, duration });
+        map.easeTo({
+          center: [center.lng, center.lat],
+          zoom: country ? COUNTRY_ZOOM : 11,
+          pitch: PITCH,
+          padding,
+          duration,
+        });
     };
     fit.current = () => {
+      if (country) return look.current(pins, 8);
       const stops = pins.filter((pin) => !pin.maybe);
       const shown = framed(routes.length && stops.length ? stops : pins);
       // One or two places say little about a city, so keep its surroundings in view.

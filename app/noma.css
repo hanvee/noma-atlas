@@ -549,8 +549,7 @@ textarea.inp {
   color: var(--gray);
   margin-top: 3px;
 }
-[aria-pressed="true"].sel,
-.ideas [aria-pressed="true"] {
+[aria-pressed="true"].sel {
   background: #fff;
   box-shadow: inset 0 0 0 3px var(--iris);
 }
@@ -565,32 +564,6 @@ textarea.inp {
   border-radius: 50%;
   background: var(--iris)
     url('data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M7 12.5l3.5 3.5L17 9"/></svg>');
-}
-.ideas {
-  display: grid;
-  gap: 10px;
-  margin-top: 14px;
-}
-.ideas button {
-  position: relative;
-  background: var(--bone);
-  border-radius: 32px;
-  padding: 14px 18px 14px 10px;
-  text-align: left;
-  display: grid;
-  grid-template-columns: 92px 1fr;
-  gap: 2px 12px;
-  align-items: center;
-}
-.ideas .toy {
-  grid-row: 1/4;
-}
-.ideas b {
-  font: 500 20px/1.2 var(--disp);
-  align-self: end;
-}
-.ideas small {
-  align-self: start;
 }
 .pack {
   position: relative;
@@ -1561,7 +1534,6 @@ dialog h2 {
     background: var(--powder);
   }
   .pickt button:hover .toy,
-  .ideas button:hover .toy,
   .card:hover .toy,
   .tiles li:hover .toy,
   .trip li.s:hover .toy,
@@ -1569,7 +1541,6 @@ dialog h2 {
     transform: scale(1.12) rotate(-4deg);
   }
   .pickt .toy,
-  .ideas .toy,
   .tiles .toy,
   .trip .toy,
   .stop .toy {
@@ -1611,25 +1582,6 @@ dialog h2 {
   }
   .pickt.four {
     --n: 4;
-  }
-  .ideas {
-    grid-template-columns: repeat(3, 1fr);
-  }
-  .ideas button {
-    display: block;
-    padding: 12px 20px 20px;
-  }
-  .ideas .toy {
-    width: 120px;
-    margin: auto;
-  }
-  .ideas b,
-  .ideas span,
-  .ideas small {
-    display: block;
-  }
-  .ideas b {
-    margin-bottom: 6px;
   }
   .resume {
     grid-template-columns: 64px 1fr auto auto;
@@ -2394,6 +2346,141 @@ dialog.cal {
   .calend .toy {
     display: block;
     width: 72px;
+  }
+}
+
+/* choosing cities */
+.list .many {
+  margin-top: 20px;
+}
+.tour {
+  margin-top: 22px;
+}
+.tour .stop {
+  grid-template-columns: 76px 1fr auto;
+}
+.tour .stop > div:not(.count) {
+  min-width: 0;
+}
+.tour .stop > div > b {
+  overflow-wrap: anywhere;
+}
+.tour .count {
+  gap: 2px;
+}
+.tour .count button {
+  width: 44px;
+  height: 44px;
+  background: none;
+  font-size: 22px;
+}
+.tour .count button:disabled {
+  opacity: 0.35;
+}
+.tour .stop .count b,
+.tour footer .count b {
+  font: 500 15px var(--body);
+  min-width: 48px;
+  text-align: center;
+  letter-spacing: 0;
+}
+.tour footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 6px 4px 0 12px;
+}
+.tour > .lnk {
+  margin: 4px 0 6px 12px;
+}
+.cities {
+  margin-top: 26px;
+}
+.cities h2 {
+  font-size: 24px;
+  margin-bottom: 12px;
+}
+.citycards {
+  display: grid;
+  gap: 8px;
+  margin: 12px 0;
+}
+.citycards button {
+  position: relative;
+  display: grid;
+  grid-template-columns: 78px 1fr;
+  gap: 8px;
+  align-items: center;
+  text-align: left;
+  background: var(--bone);
+  border-radius: 24px;
+  padding: 8px 40px 8px 8px;
+}
+.citycards b {
+  font: 500 19px/1.2 var(--disp);
+  display: block;
+}
+.citycards small {
+  color: var(--gray);
+  display: block;
+  margin-top: 3px;
+}
+.citycards .hot:not([aria-pressed="true"]) {
+  background: var(--powder);
+}
+.cities .own {
+  margin-bottom: 12px;
+}
+.many .toy {
+  width: 68px;
+}
+@media (min-width: 1000px) {
+  .citycards {
+    grid-template-columns: 1fr 1fr;
+  }
+}
+
+/* arrival time */
+dialog.clock {
+  width: min(460px, calc(100vw - 16px));
+}
+.hours {
+  display: grid;
+  grid-template-columns: repeat(6, 1fr);
+  gap: 6px;
+  margin-top: 14px;
+}
+.hours small {
+  grid-column: 1/-1;
+}
+.hours button {
+  height: 46px;
+  border-radius: 16px;
+  background: #fff;
+}
+.hours button[aria-pressed="true"] {
+  background: var(--iris);
+  color: #fff;
+}
+.hours button:disabled {
+  color: #7b8494;
+  opacity: 0.6;
+  cursor: default;
+}
+.hours.mins {
+  grid-template-columns: repeat(4, 1fr);
+}
+.clock .calend b {
+  font: 500 20px var(--disp);
+}
+@media (min-width: 1000px) {
+  dialog.clock {
+    width: 460px;
+  }
+}
+@media (hover: hover) {
+  .hours button:not(:disabled):not([aria-pressed="true"]):hover {
+    background: var(--powder);
   }
 }
 

@@ -3,6 +3,7 @@ import { test } from "node:test";
 import {
   arrange,
   baseOfDays,
+  capacities,
   fitBases,
   moveStop,
   orderDay,
@@ -12,14 +13,33 @@ import {
 } from "../lib/plan/arrange";
 import { objectReader } from "../lib/ai/partial";
 import { applyChanges, ChangeError } from "../lib/plan/changes";
-import { asDraft, deserialize, doubt, emptyDraft, fillDraft, serialize } from "../lib/plan/draft";
+import {
+  asDraft,
+  deserialize,
+  doubt,
+  emptyDraft,
+  fillDraft,
+  matchPlaces,
+  serialize,
+  withDestination,
+} from "../lib/plan/draft";
 import { curve, cutLine } from "../lib/plan/lines";
 import { groupPins, spreadPins } from "../lib/plan/pins";
 import { sameName } from "../lib/plan/names";
-import { formatDuration, formatTime, isOverfull, schedule } from "../lib/plan/schedule";
-import type { Base, Stop } from "../lib/plan/schema";
+import { dayStart, formatDuration, formatTime, isOverfull, schedule } from "../lib/plan/schedule";
+import type { Base, City, Stop } from "../lib/plan/schema";
 import { addDays, addMonths, monthWeeks, rangeLabel, weekendStart } from "../lib/plan/calendar";
 import { estimateLeg, legId, recommend } from "../lib/plan/travel";
+import {
+  addCity,
+  cityChoices,
+  maxCities,
+  moveCity,
+  recommendRoute,
+  removeCity,
+  shiftDay,
+  shortestRoute,
+} from "../lib/plan/route";
 import { pickPlace, SURE } from "../lib/geo/pick";
 import { countryCodeOf, inSameCountry } from "../lib/geo/country";
 import {
@@ -29,6 +49,7 @@ import {
   googleRouteUrl,
   tripText,
 } from "../lib/plan/trip";
+import { isCity, withoutDoubles, type Place } from "../lib/places";
 import { sketch } from "../lib/plan/sketch";
 
 const kyoto: Base = {
@@ -567,4 +588,240 @@ test("exported files have safe names and links without coordinates", () => {
   assert.equal(url.searchParams.get("travelmode"), "transit");
   assert.equal(url.searchParams.get("origin"), `${stop("a", 1, 2).name}, Kyoto, Japan`);
   assert.doesNotMatch(url.search, /1%2C2|2%2C1/);
+});
+
+test("day 1 waits for the arrival and holds fewer stops", () => {
+  const brief = (arrival: string, days = 3) => ({ days, pace: "Balanced" as const, arrival });
+  assert.equal(formatTime(dayStart(brief("14:10"), 0)), "15:15");
+  assert.equal(formatTime(dayStart(brief("14:10"), 1)), "09:00");
+  assert.equal(
+    formatTime(dayStart(brief("06:00"), 0)),
+    "09:00",
+    "an early arrival changes nothing",
+  );
+  assert.deepEqual(capacities(brief("")), [4, 4, 4]);
+  assert.deepEqual(capacities(brief("14:00")), [2, 4, 4]);
+  assert.deepEqual(capacities(brief("22:00")), [0, 4, 4]);
+  assert.deepEqual(capacities(brief("23:45", 1)), [1], "a one-day trip keeps a stop");
+
+  const visits = schedule(west, estimateLeg, dayStart(brief("14:00"), 0));
+  assert.equal(formatTime(visits[0].start), "15:00");
+  assert.equal(isOverfull(visits, capacities(brief("14:00"))[0]), true);
+});
+
+test("arranging respects a late arrival", () => {
+  const all = [...west, ...east].map((s) =>
+    s.id === "w1" ? { ...s, when: "morning" as const } : s,
+  );
+  const bases = [{ ...kyoto, days: 2 }];
+  const late = arrange(all, { days: 2, pace: "Balanced", arrival: "22:00" }, bases);
+  assert.deepEqual(late.days[0], []);
+  assert.equal(late.days[1].length, 4);
+  assert.equal(late.spare.length, 2);
+
+  const noon = arrange(all, { days: 2, pace: "Balanced", arrival: "14:00" }, bases);
+  assert.equal(noon.days[0].length, 2);
+  assert.ok(!noon.days[0].includes("w1"), "a morning place isn't put on an afternoon");
+  assert.equal(new Set([...noon.days.flat(), ...noon.spare]).size, 6);
+
+  const full = settle(
+    late,
+    [...all, stop("new", 135.7, 35)],
+    { days: 2, pace: "Balanced", arrival: "22:00" },
+    bases,
+  );
+  assert.deepEqual(full.days[0], [], "new places don't land on the arrival night");
+});
+
+test("a place is a city or a country by size, and nothing is listed twice", () => {
+  const at = (
+    name: string,
+    kind: Place["kind"],
+    countryCode: string,
+    bbox?: Place["bbox"],
+  ): Place => ({
+    id: `${kind}-${name}`,
+    name,
+    kind,
+    countryCode,
+    bbox,
+    context: "",
+    lng: 0,
+    lat: 0,
+  });
+  const ids = (places: Place[]) => withoutDoubles(places).map((place) => place.id);
+  const japan = at("Japan", "country", "JP", [122.7, 20.2, 154.2, 45.7]);
+  assert.ok(!isCity(japan));
+  assert.ok(!isCity(at("Tuscany", "state", "IT", [9.6, 42.2, 12.4, 44.5])));
+  assert.ok(isCity(at("Istanbul", "state", "TR", [27.97, 40.74, 29.96, 41.67])));
+  assert.ok(isCity(at("Bali", "state", "ID", [114.41, -9.05, 115.83, -7.46])));
+
+  const singapore = at("Singapore", "country", "SG", [103.56, 1.13, 104.57, 1.51]);
+  assert.deepEqual(ids([singapore, at("Singapore", "city", "SG")]), ["city-Singapore"]);
+  const panama = at("Panama", "country", "PA", [-83, 7, -77, 9.7]);
+  assert.equal(ids([panama, at("Panama", "city", "PA")]).length, 2, "a real country stays");
+});
+
+const city = (
+  name: string,
+  lng: number,
+  lat: number,
+  rank: number,
+  extra: Partial<City> = {},
+): City => ({
+  id: name,
+  name,
+  country: "Japan",
+  countryCode: "JP",
+  days: 2,
+  lng,
+  lat,
+  why: "",
+  toy: "oldtown",
+  recommended: false,
+  rank,
+  ...extra,
+});
+const tokyo = city("Tokyo", 139.69, 35.69, 0, { recommended: true, days: 3 });
+const osaka = city("Osaka", 135.5, 34.69, 1, { recommended: true });
+const kyotoCity = city("Kyoto", 135.77, 35.01, 2, { recommended: true });
+const sapporo = city("Sapporo", 141.35, 43.06, 3);
+const order = (bases: Base[]) => bases.map((base) => base.name).join();
+const total = (bases: Base[]) => bases.reduce((sum, base) => sum + base.days, 0);
+
+test("a route grows with the trip and always fills it", () => {
+  assert.deepEqual([1, 2, 4, 5, 6, 7, 10].map(maxCities), [1, 2, 2, 3, 3, 4, 4]);
+  const all = [tokyo, osaka, kyotoCity, sapporo];
+  for (let days = 1; days <= 10; days += 1) {
+    const route = recommendRoute(all, days, true);
+    assert.equal(total(route), days);
+    assert.ok(route.length <= maxCities(days) && route.every((base) => base.days >= 1));
+    assert.equal(route[0].name, "Tokyo");
+  }
+  assert.equal(order(recommendRoute(all, 6, true)), "Tokyo,Kyoto,Osaka", "no doubling back");
+  assert.equal(order(recommendRoute(all, 6, false)), "Tokyo");
+  const plain = all.map((c) => ({ ...c, recommended: false }));
+  assert.equal(recommendRoute(plain, 6, true).length, 2, "several cities even without advice");
+});
+
+test("cities are added on the way, and days move between them", () => {
+  let route = addCity([], tokyo, 6);
+  assert.equal(total(route), 6);
+  route = addCity(route, osaka, 6);
+  route = addCity(route, kyotoCity, 6);
+  assert.equal(order(route), "Tokyo,Kyoto,Osaka");
+  assert.equal(total(route), 6);
+  assert.equal(addCity(route, osaka, 6), route, "never twice");
+
+  assert.deepEqual(
+    cityChoices([tokyo], route).map((c) => c.name),
+    ["Tokyo", "Kyoto", "Osaka"],
+    "cities in the route are always on offer",
+  );
+
+  const more = shiftDay(route, "Kyoto", 1)!;
+  assert.equal(total(more.bases), 6);
+  assert.equal(more.bases[1].days, route[1].days + 1);
+  assert.equal(shiftDay([{ ...tokyo, days: 6 }], "Tokyo", 1), null, "nowhere to take a day from");
+  const ones = [tokyo, osaka].map((base) => ({ ...base, days: 1 }));
+  assert.equal(shiftDay(ones, "Tokyo", 1), null);
+  assert.equal(shiftDay(ones, "Tokyo", -1), null);
+
+  const moved = moveCity(route, "Osaka", 0);
+  assert.equal(order(moved), "Osaka,Tokyo,Kyoto");
+  assert.equal(order(shortestRoute(moved)), "Osaka,Kyoto,Tokyo", "the starting point stays");
+  assert.equal(total(removeCity(route, "Tokyo", 6)), 6);
+  assert.deepEqual(removeCity([tokyo], "Tokyo", 6), []);
+});
+
+test("places survive a new order or fewer cities, but not a new city", () => {
+  const bases = [tokyo, kyotoCity];
+  const draft = {
+    ...emptyDraft(),
+    bases,
+    placesFor: "Tokyo|Kyoto",
+    stops: [stop("t", 139.7, 35.7), stop("k", 135.7, 35, { base: 1 })],
+    marks: { t: "keep" as const, k: "keep" as const },
+  };
+  assert.equal(matchPlaces(draft), draft);
+  const turned = matchPlaces({ ...draft, bases: [kyotoCity, tokyo] });
+  assert.deepEqual(
+    turned.stops.map((s) => [s.id, s.base]),
+    [
+      ["t", 1],
+      ["k", 0],
+    ],
+  );
+  assert.deepEqual(
+    matchPlaces({ ...draft, bases: [kyotoCity] }).stops.map((s) => [s.id, s.base]),
+    [["k", 0]],
+  );
+  assert.equal(matchPlaces({ ...draft, bases: [tokyo, osaka] }).stops.length, 0);
+});
+
+test("a country asks for cities, a city doesn't, and Mapbox points aren't saved", () => {
+  const japan: Place = {
+    id: "mapbox:japan",
+    name: "Japan",
+    context: "",
+    kind: "country",
+    countryCode: "JP",
+    lng: 139.246813,
+    lat: 36.135791,
+    bbox: [122.7, 20.2, 154.2, 45.7],
+  };
+  const draft = withDestination(emptyDraft(), japan);
+  assert.equal(draft.area?.name, "Japan");
+  assert.equal(draft.area?.country, "Japan");
+  assert.deepEqual(draft.bases, []);
+  const chosen = { ...draft, bases: [tokyo], cities: [tokyo, { ...osaka, id: "mapbox:o" }] };
+  assert.equal(withDestination(chosen, japan), chosen, "choosing the same country keeps the route");
+  const text = serialize(chosen);
+  assert.ok(!text.includes("139.246813") && !text.includes("mapbox:o"));
+  const opened = asDraft(deserialize(text)!)!;
+  assert.equal(opened.area?.name, "Japan");
+  assert.equal(opened.brief.destination, "Japan");
+  const moved = withDestination(chosen, { ...japan, id: "R1", name: "Kyoto", kind: "city" });
+  assert.equal(moved.area, null);
+  assert.deepEqual(moved.cities, []);
+});
+
+test("trips from before the city question still open", () => {
+  const old = JSON.parse(serialize({ ...emptyDraft(), bases: [kyoto], stops: west }));
+  delete old.brief.arrival;
+  const opened = asDraft(deserialize(JSON.stringify({ ...old, surprise: true, ideas: [] }))!);
+  assert.equal(opened?.brief.arrival, "");
+  assert.equal(opened?.stops.length, 3);
+
+  const country = { ...old, bases: [], stops: [], brief: { ...old.brief, destination: "Japan" } };
+  assert.equal(
+    deserialize(JSON.stringify(country))?.brief.destination,
+    "",
+    "the city is asked again",
+  );
+  assert.equal(
+    deserialize(JSON.stringify({ ...old, brief: { ...old.brief, arrival: "25:00" } })),
+    null,
+  );
+
+  const moved = withDestination(emptyDraft(), {
+    id: "R2",
+    name: "Lisbon",
+    context: "Portugal",
+    kind: "city",
+    lng: -9.1,
+    lat: 38.7,
+  });
+  assert.deepEqual(
+    [moved.bases[0].name, moved.bases[0].country, moved.bases[0].days],
+    ["Lisbon", "Portugal", 3],
+  );
+});
+
+test("the copied trip says when they arrive", () => {
+  const empty = emptyDraft();
+  const draft = { ...empty, brief: { ...empty.brief, arrival: "14:00" }, bases: [kyoto] };
+  const text = tripText(draft, [schedule(west, estimateLeg, dayStart(draft.brief, 0)), []]);
+  assert.match(text, /Day 1, arriving 14:00\n15:00 /);
+  assert.match(text, /Day 2\nFree day/);
 });

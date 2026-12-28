@@ -39,6 +39,8 @@ export const briefSchema = z.object({
   destination: z.string().max(120),
   days: z.number().int().min(1).max(MAX_DAYS),
   startDate: z.union([z.literal(""), z.iso.date()]),
+  /** When they reach the city on day 1, such as "14:30". Empty when they haven't said. */
+  arrival: z.union([z.literal(""), z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/)]).default(""),
   who: z.enum(WHO),
   pace: z.enum(PACES),
   spend: z.enum(SPENDING),
@@ -72,13 +74,28 @@ export const stopSchema = z.object({
 });
 export type Stop = z.infer<typeof stopSchema>;
 
-export const ideaSchema = z.object({
-  title: z.string(),
-  pitch: z.string(),
-  toy: z.enum(PLACE_TOYS),
-  bases: z.array(baseSchema).min(1).max(4),
+/** A country or region to choose cities in. */
+export const areaSchema = z.object({
+  id: z.string(),
+  name: z.string().min(1).max(120),
+  country: z.string().max(120),
+  countryCode: z.string().length(2).optional(),
+  /** Missing when it may not be stored. Only used to aim the map. */
+  lng: z.number().optional(),
+  lat: z.number().optional(),
 });
-export type Idea = z.infer<typeof ideaSchema>;
+export type Area = z.infer<typeof areaSchema>;
+
+/** A city that could be part of the route. */
+export const citySchema = baseSchema.extend({
+  why: z.string(),
+  toy: z.enum(PLACE_TOYS),
+  /** Part of the route the AI likes best. */
+  recommended: z.boolean(),
+  /** The AI's order, best first. */
+  rank: z.number(),
+});
+export type City = z.infer<typeof citySchema>;
 
 export const changeSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("remove"), id: z.string() }),
@@ -90,8 +107,18 @@ export type Change = z.infer<typeof changeSchema>;
 
 // ---- requests and responses
 
-export const ideasRequestSchema = z.object({ brief: briefSchema });
-export const ideasResponseSchema = z.object({ ideas: z.array(ideaSchema) });
+export const citiesRequestSchema = z.object({
+  brief: briefSchema,
+  area: areaSchema.pick({ name: true, country: true, countryCode: true }),
+  count: z.number().int().min(1).max(12),
+  exclude: z.array(z.string().max(120)).max(60).default([]),
+});
+export const cityEventSchema = z.discriminatedUnion("type", [
+  z.object({ type: z.literal("city"), city: citySchema }),
+  z.object({ type: z.literal("done") }),
+  z.object({ type: z.literal("error"), message: z.string() }),
+]);
+export type CityEvent = z.infer<typeof cityEventSchema>;
 
 export const suggestionsRequestSchema = z.object({
   brief: briefSchema,

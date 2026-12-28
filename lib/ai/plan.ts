@@ -1,6 +1,7 @@
 import "server-only";
 import { z } from "zod";
-import type { Base, Brief, Stop } from "@/lib/plan/schema";
+import { maxCities } from "@/lib/plan/route";
+import { MAX_DAYS, type Area, type Base, type Brief, type Stop } from "@/lib/plan/schema";
 import { PLACE_TOYS } from "@/lib/plan/toys";
 import {
   describeBrief,
@@ -16,55 +17,62 @@ import {
 } from "./prompts";
 import { askForList, askJson, BadAnswer } from "./ask";
 
-// ---- three ways to spend the trip
+// ---- cities for a route
 
-const ideasShape = z.object({
-  ideas: z.array(
+const citiesShape = z.object({
+  cities: z.array(
     z.object({
-      title: z.string(),
-      pitch: z.string(),
+      name: z.string(),
+      why: z.string(),
       toy: z.enum(PLACE_TOYS),
-      cities: z.array(z.object({ name: z.string(), country: z.string(), days: z.number() })),
+      days: z.number(),
+      recommended: z.boolean(),
     }),
   ),
 });
-const readIdea = z.object({
-  title: looseText(60).pipe(z.string().min(2)),
-  pitch: looseText(140),
-  toy: z.enum(PLACE_TOYS).catch("balloon"),
-  cities: z
-    .array(
-      z.object({
-        name: looseText(80).pipe(z.string().min(2)),
-        country: looseText(80),
-        days: z.coerce.number().catch(1),
-      }),
-    )
-    .min(1),
+const readCity = z.object({
+  name: looseText(80).pipe(z.string().min(2)),
+  why: looseText(140).catch(""),
+  toy: z.enum(PLACE_TOYS).catch("oldtown"),
+  days: z.coerce
+    .number()
+    .catch(1)
+    .transform((days) => Math.min(MAX_DAYS, Math.max(1, Math.round(days)))),
+  recommended: z.boolean().catch(false),
 });
-export type NamedIdea = z.infer<typeof readIdea>;
+export type NamedCity = z.infer<typeof readCity>;
 
-export function askForIdeas(brief: Brief, signal: AbortSignal): Promise<NamedIdea[]> {
-  const cities = brief.days <= 2 ? "1 city" : brief.days <= 5 ? "1 or 2 cities" : "1 to 3 cities";
-  return askJson({
-    name: "trip_ideas",
-    schema: ideasShape,
+export async function* askForCities(
+  params: { brief: Brief; area: Pick<Area, "name" | "country">; count: number; exclude: string[] },
+  signal: AbortSignal,
+): AsyncGenerator<NamedCity> {
+  const { brief, area, count, exclude } = params;
+  const most = maxCities(brief.days);
+  const where =
+    area.country && area.country !== area.name ? `${area.name}, ${area.country}` : area.name;
+  const items = askForList({
+    name: "city_suggestions",
+    schema: citiesShape,
     system: `${VOICE}
-Suggest 4 clearly different trips. Each one names ${cities} to stay in, easy to travel between, with whole days that add up to the trip length.
-title: the city names, such as "Lisbon and Sintra". pitch: one sentence under 90 characters.`,
-    user: `${describeBrief(brief)}\n${
-      brief.destination
-        ? `They want to go to: ${brief.destination}. Every city must be there.`
-        : "They have no destination in mind. Surprise them with places that fit, in different countries."
-    }`,
+You suggest cities and towns to stay in. For each one:
+- name: the city only, in English, as a map app calls it. Never a region, island group or district.
+- why: one short sentence on what makes it worth a stay for these travellers, under 80 characters.
+- toy: the picture that suits the city best. Use a different one each time.
+- days: whole days it deserves on this trip.
+- recommended: true for the cities of the best route, false for the others.`,
+    user: [
+      describeBrief(brief),
+      `They want to go to ${where}. Every city must be there.`,
+      exclude.length
+        ? `Suggest ${count} other cities. recommended is false for all. Don't repeat: ${exclude.join("; ")}.`
+        : `Suggest ${count} cities. Start with the best route for this trip: ${most === 1 ? "1 city" : `${most} cities`}, in the order to visit them, easy to travel between, starting where most visitors arrive. Then add other cities that would suit them.`,
+    ].join("\n"),
     signal,
-    read(answer) {
-      const list = z.object({ ideas: z.array(z.unknown()) }).safeParse(answer);
-      const ideas = (list.data?.ideas ?? []).flatMap((idea) => readIdea.safeParse(idea).data ?? []);
-      if (!ideas.length) throw new BadAnswer("It must contain a list of ideas with cities.");
-      return ideas;
-    },
   });
+  for await (const item of items) {
+    const { data } = readCity.safeParse(item);
+    if (data) yield data;
+  }
 }
 
 // ---- places to choose from
