@@ -59,6 +59,7 @@ export function describeBrief(brief: Brief) {
     `Travellers: ${brief.who}.`,
     `Spending: ${brief.spend.toLowerCase()}${brief.budget ? `, about $${brief.budget} per person in total for activities and food` : ""}.`,
     brief.startDate && `Starts on ${brief.startDate}; suit the season.`,
+    brief.arrival && `They reach the city at ${brief.arrival} on day 1, so that day is shorter.`,
     {
       "Best mix": "",
       "Public transport":

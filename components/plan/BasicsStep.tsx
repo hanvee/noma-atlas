@@ -1,40 +1,62 @@
 "use client";
 
-import { useRef } from "react";
 import { SearchBox } from "@/components/map/SearchBox";
 import { Toy } from "@/components/toys/Toy";
 import { capacity } from "@/lib/plan/arrange";
 import { LIKES, PACES, SPENDING, TRANSPORT, WHO, type Brief } from "@/lib/plan/schema";
 import type { Toy as ToyName } from "@/lib/plan/toys";
-import { basesKey, plural, tripName } from "@/lib/plan/trip";
+import { plural, tripName } from "@/lib/plan/trip";
 import type { Place } from "@/lib/places";
 import { DatePicker, DayCount } from "./DatePicker";
-import { Journey } from "./Journey";
 import { bounce } from "./motion";
 import { LIKE_TOYS, PACE_TOYS, SPEND_TOYS, Suitcase, WHO_TOYS } from "./Suitcase";
+import { TimePicker } from "./TimePicker";
 import { usePlanner } from "./usePlanner";
 
-const KYOTO: Place = {
-  id: "R357794",
-  name: "Kyoto",
-  context: "Kyoto Prefecture, Japan",
+const city = (
+  id: string,
+  name: string,
+  country: string,
+  countryCode: string,
+  lng: number,
+  lat: number,
+): Place => ({
+  id,
+  name,
+  context: name === country ? "" : country,
   kind: "city",
-  countryCode: "JP",
-  lng: 135.7681441,
-  lat: 35.0115754,
-};
+  countryCode,
+  lng,
+  lat,
+});
+const KYOTO = city("R357794", "Kyoto", "Japan", "JP", 135.7681441, 35.0115754);
+const LISBON = city("R5400890", "Lisbon", "Portugal", "PT", -9.1365919, 38.7077507);
+const SINGAPORE = city("R17140517", "Singapore", "Singapore", "SG", 103.8519072, 1.2899175);
 const JAPAN: Place = {
   id: "R382313",
   name: "Japan",
   context: "",
   kind: "country",
+  countryCode: "JP",
   lng: 139.2394179,
   lat: 36.5748441,
 };
-const QUICK: Array<{ label: string; toy: ToyName; value: Place | "surprise" }> = [
-  { label: "Kyoto", toy: "gate", value: KYOTO },
-  { label: "Japan", toy: "bamboo", value: JAPAN },
-  { label: "Surprise me", toy: "star", value: "surprise" },
+const QUICK: Array<{ place: Place; toy: ToyName }> = [
+  { place: KYOTO, toy: "gate" },
+  { place: JAPAN, toy: "blossom" },
+  { place: SINGAPORE, toy: "tree" },
+];
+const SURPRISES = [
+  KYOTO,
+  LISBON,
+  SINGAPORE,
+  city("R347950", "Barcelona", "Spain", "ES", 2.177073, 41.3825802),
+  city("R41485", "Rome", "Italy", "IT", 12.4829321, 41.8933203),
+  city("R109166", "Vienna", "Austria", "AT", 16.3725042, 48.2083537),
+  city("R2799538", "Marrakesh", "Morocco", "MA", -7.9891608, 31.6258257),
+  city("N32675806", "Cape Town", "South Africa", "ZA", 18.4172197, -33.9288301),
+  city("R92277", "Bangkok", "Thailand", "TH", 100.4935089, 13.7524938),
+  city("R2297418", "Seoul", "South Korea", "KR", 126.9782914, 37.5666791),
 ];
 const FOR: Record<Brief["who"], string> = {
   "Just me": "for one",
@@ -55,12 +77,6 @@ const WAY_NOTES: Record<Brief["transport"], string> = {
   "Mostly walking": "Up to an hour on foot",
   "Mostly taxi": "Walk only when it’s close",
 };
-const ideaLines = (brief: Brief) => [
-  "Thinking of three trips for you",
-  brief.destination ? `Looking around ${brief.destination}` : "Spinning the globe",
-  `Fitting it into ${plural(brief.days, "day")}`,
-  "Checking that each city is on the map",
-];
 
 function Tiles<T extends string>({
   legend,
@@ -108,22 +124,19 @@ function Tiles<T extends string>({
 }
 
 export function BasicsStep() {
-  const { draft, updateBrief, chooseDestination, ideas, findIdeas, chooseIdea } = usePlanner();
-  const { brief, bases, surprise } = draft;
-  const ideasTop = useRef<HTMLDivElement>(null);
-  const hasGoal = surprise || brief.destination !== "";
-  const wide = surprise || (hasGoal && (bases.length === 0 || draft.ideas.length > 0));
-  const where = bases.length
-    ? `in ${tripName(draft)}`
-    : surprise
-      ? "somewhere new"
-      : brief.destination
-        ? `in ${brief.destination}`
-        : "away";
+  const { draft, updateBrief, chooseDestination } = usePlanner();
+  const { brief, area, bases } = draft;
+  const where = tripName(draft) ? `in ${tripName(draft)}` : "away";
+
+  /** Another city than the current one, chosen at random. */
+  function surprise() {
+    const others = SURPRISES.filter((place) => place.name !== brief.destination);
+    chooseDestination(others[Math.floor(Math.random() * others.length)]);
+  }
 
   return (
     <div className="bw">
-      <Suitcase brief={brief} title={tripName(draft) || (surprise ? "A surprise" : "Anywhere")} />
+      <Suitcase brief={brief} title={tripName(draft) || "Anywhere"} />
       <div className="basics">
         <h1 tabIndex={-1}>
           {plural(brief.days, `${brief.pace.toLowerCase()} day`)} {where} {FOR[brief.who]}
@@ -135,81 +148,30 @@ export function BasicsStep() {
             Where to?
           </label>
           <SearchBox
-            key={surprise ? "surprise" : brief.destination || "none"}
+            key={area?.id ?? bases[0]?.id ?? "none"}
             id="destination"
-            initial={brief.destination}
-            placeholder="City, region or country"
+            initial={area?.name ?? tripName(draft)}
+            placeholder="City or country"
             onSelect={chooseDestination}
           />
           <div className="chips" style={{ marginTop: 10 }}>
-            {QUICK.map(({ label, toy, value }) => (
+            {QUICK.map(({ place, toy }) => (
               <button
-                key={label}
+                key={place.id}
                 type="button"
                 className="chip"
-                aria-pressed={
-                  value === "surprise" ? surprise : !surprise && brief.destination === label
-                }
-                onClick={() => chooseDestination(value)}
+                aria-pressed={brief.destination === place.name}
+                onClick={() => chooseDestination(place)}
               >
                 <Toy name={toy} />
-                {label}
+                {place.name}
               </button>
             ))}
+            <button type="button" className="chip" onClick={surprise}>
+              <Toy name="star" />
+              Surprise me
+            </button>
           </div>
-
-          {wide && (
-            <div ref={ideasTop} className="ideabox" style={{ marginTop: 22 }}>
-              <Journey
-                active={ideas.status === "busy"}
-                lines={ideaLines(brief)}
-                status="Thinking of three trips for you. This can take up to half a minute."
-              />
-              {ideas.status === "busy" ? null : draft.ideas.length > 0 ? (
-                <>
-                  <p>
-                    <b>Pick a starting point.</b>{" "}
-                    <span className="mut">Ideas that fit your answers.</span>
-                  </p>
-                  <div className="ideas">
-                    {draft.ideas.map((idea) => (
-                      <button
-                        key={idea.title}
-                        type="button"
-                        className="sel"
-                        aria-pressed={basesKey(idea.bases) === basesKey(bases)}
-                        onClick={() => chooseIdea(idea)}
-                      >
-                        <Toy name={idea.toy} />
-                        <b>{idea.title}</b>
-                        <span className="sm">{idea.pitch}</span>
-                        <small className="mut">
-                          {idea.bases.length === 1
-                            ? `${plural(idea.bases[0].days, "day")} in one place`
-                            : idea.bases
-                                .map((base) => `${base.name} ${plural(base.days, "day")}`)
-                                .join(", ")}
-                        </small>
-                      </button>
-                    ))}
-                  </div>
-                  <button type="button" className="lnk" onClick={findIdeas}>
-                    Show other ideas
-                  </button>
-                </>
-              ) : (
-                <p className="mut">
-                  {ideas.status === "failed" ? (
-                    <span role="alert" className="warn">
-                      {ideas.message}
-                    </span>
-                  ) : (
-                    "Answer what you like below, then we’ll suggest three trips."
-                  )}
-                </p>
-              )}
-            </div>
-          )}
         </fieldset>
 
         <div className="two">
@@ -224,6 +186,9 @@ export function BasicsStep() {
               onStart={(startDate) => updateBrief({ startDate })}
               onDays={(days) => updateBrief({ days })}
             />
+          </fieldset>
+          <fieldset>
+            <TimePicker brief={brief} onArrival={(arrival) => updateBrief({ arrival })} />
           </fieldset>
         </div>
 

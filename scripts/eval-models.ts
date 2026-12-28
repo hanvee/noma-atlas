@@ -26,6 +26,7 @@ const brief = (patch: Partial<Brief>): Brief => ({
   destination: "",
   days: 3,
   startDate: "",
+  arrival: "",
   who: "Two of us",
   pace: "Balanced",
   spend: "Mid-range",

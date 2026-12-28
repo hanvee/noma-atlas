@@ -1,14 +1,17 @@
 import { z } from "zod";
+import { countryOf, isCity, type Place } from "../places";
 import {
+  areaSchema,
   baseSchema,
   briefSchema,
-  ideaSchema,
+  citySchema,
   stopSchema,
   travelModeSchema,
   type Brief,
   type Stop,
 } from "./schema";
 import { straightLineKm } from "./travel";
+import { basesKey } from "./trip";
 
 const VERSION = 1;
 const KEY = "noma-atlas-trip";
@@ -17,6 +20,7 @@ export const emptyBrief: Brief = {
   destination: "",
   days: 3,
   startDate: "",
+  arrival: "",
   who: "Two of us",
   pace: "Balanced",
   spend: "Mid-range",
@@ -34,9 +38,14 @@ const arrangementSchema = z.object({
 export const draftSchema = z.object({
   version: z.literal(VERSION),
   brief: briefSchema,
-  surprise: z.boolean(),
+  /** The country or region the trip goes to, when the cities are chosen in the Route step. */
+  area: areaSchema.nullable().default(null),
+  /** Whether they want to visit more than one city. Null until they have said. */
+  several: z.boolean().nullable().default(null),
+  /** Cities suggested for the area. */
+  cities: z.array(citySchema).default([]),
+  /** The cities they stay in, in travelling order. */
   bases: z.array(baseSchema),
-  ideas: z.array(ideaSchema),
   /** The cities the stops below were suggested for. */
   placesFor: z.string(),
   /** In the order they were suggested. */
@@ -52,15 +61,51 @@ export function emptyDraft(): Draft {
   return {
     version: VERSION,
     brief: { ...emptyBrief },
-    surprise: false,
+    area: null,
+    several: null,
+    cities: [],
     bases: [],
-    ideas: [],
     placesFor: "",
     stops: [],
     marks: {},
     plan: null,
     legModes: {},
   };
+}
+
+/** The same trip, somewhere else: in a city, or in a country where the cities are still to be chosen. */
+export function withDestination(draft: Draft, place: Place): Draft {
+  const { id, name, countryCode, lng, lat } = place;
+  if (draft.area?.id === id) return draft;
+  const { brief } = draft;
+  const country = countryOf(place);
+  const single = isCity(place);
+  return {
+    ...draft,
+    brief: { ...brief, destination: name },
+    area: single ? null : { id, name, country, countryCode, lng, lat },
+    several: null,
+    cities: [],
+    bases: single ? [{ id, name, country, countryCode, days: brief.days, lng, lat }] : [],
+  };
+}
+
+/**
+ * Brings the suggested places in line with the cities. A new order or fewer cities keep
+ * what was found; a new city needs a new search.
+ */
+export function matchPlaces(draft: Draft): Draft {
+  const { bases, placesFor } = draft;
+  const key = basesKey(bases);
+  if (placesFor === key) return draft;
+  const before = placesFor.split("|");
+  const empty = { ...draft, placesFor: key, stops: [], marks: {}, plan: null, legModes: {} };
+  if (bases.some((base) => !before.includes(base.name))) return empty;
+  const stops = draft.stops.flatMap((stop) => {
+    const base = bases.findIndex(({ name }) => name === before[stop.base]);
+    return base < 0 ? [] : [{ ...stop, base }];
+  });
+  return { ...draft, placesFor: key, stops, plan: null };
 }
 
 // Mapbox search results may be shown but not stored, so their coordinates are left out and looked up again.
@@ -72,14 +117,16 @@ const storedSchema = draftSchema.extend({
   stops: z.array(storedStop),
   bases: z.array(storedBase),
 });
+const NOWHERE = { lng: undefined, lat: undefined };
 const blank = <T extends { id: string }>(item: T) =>
   isMapbox(item) ? { ...item, lng: null, lat: null } : item;
 
 export function serialize(draft: Draft): string {
   return JSON.stringify({
     ...draft,
+    area: draft.area && isMapbox(draft.area) ? { ...draft.area, ...NOWHERE } : draft.area,
+    cities: draft.cities.filter((city) => !isMapbox(city)),
     bases: draft.bases.map(blank),
-    ideas: draft.ideas.filter((idea) => !idea.bases.some(isMapbox)),
     stops: draft.stops.map(blank),
   });
 }
@@ -95,8 +142,12 @@ export function deserialize(text: string | null): StoredDraft | null {
   } catch {
     return null;
   }
-  const parsed = storedSchema.safeParse(value);
-  return parsed.success ? parsed.data : null;
+  const { data } = storedSchema.safeParse(value);
+  if (!data) return null;
+  // Older versions could save a country without its place on the map, so it has to be asked for again.
+  return data.bases.length || data.area
+    ? data
+    : { ...data, brief: { ...data.brief, destination: "" } };
 }
 
 const hasPoint = <T extends { lng: number | null; lat: number | null }>(

@@ -63,15 +63,18 @@ export function Journey({
   lines,
   status,
   small = false,
+  what = "places",
 }: {
   active: boolean;
   /** Places found by this search. */
-  found?: Stop[];
+  found?: Array<Pick<Stop, "id" | "toy">>;
   goal?: number;
   lines: string[];
   /** Said to screen readers. Should change only with real progress. */
   status: string;
   small?: boolean;
+  /** What is being found, in the plural. */
+  what?: string;
 }) {
   const calm = useCalm();
   const [open, setOpen] = useState(active);
@@ -178,8 +181,8 @@ export function Journey({
           {say ??
             (found.length
               ? goal
-                ? `${found.length} of ${Math.max(goal, found.length)} places found`
-                : `${found.length} places found`
+                ? `${found.length} of ${Math.max(goal, found.length)} ${what} found`
+                : `${found.length} ${what} found`
               : lines[line % lines.length])}
         </span>
       </p>

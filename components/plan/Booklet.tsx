@@ -16,10 +16,12 @@ import { rangeLabel } from "@/lib/plan/calendar";
 import type { Draft } from "@/lib/plan/draft";
 import { sameName } from "@/lib/plan/names";
 import {
+  arrivalLabel,
   dayLabel,
   formatCost,
   formatDuration,
   formatTime,
+  sentence,
   travelMinutes,
   type Visit,
 } from "@/lib/plan/schedule";
@@ -245,6 +247,7 @@ function Cover({ draft, visits, art }: Trip & { art: Art }) {
           {visits.map((list, i) => {
             const where = [
               dayLabel(brief.startDate, i),
+              arrivalLabel(brief, i),
               bases.length > 1 && writable(bases[dayBases[i]].name),
             ].filter(Boolean);
             return (
@@ -268,7 +271,7 @@ function Cover({ draft, visits, art }: Trip & { art: Art }) {
                 </View>
                 {where.length > 0 && (
                   <Text style={[css.bold, { width: 84, fontSize: 10, lineHeight: 1.25 }]}>
-                    {where.join("\n")}
+                    {sentence(where, "\n")}
                   </Text>
                 )}
                 <Names art={art} list={list} lines={long ? 1 : 2} />
@@ -408,7 +411,8 @@ function Day({
   const rides = list.some(({ leg }) => leg && leg.mode !== "walk");
   const cost = Math.round(totalCost(list.map(({ stop }) => stop)));
   const facts = [
-    plural(list.length, "stop"),
+    arrivalLabel(brief, index),
+    list.length ? plural(list.length, "stop") : "free day",
     cost > 0 && `about $${cost} each`,
     travel > 0 && `${formatDuration(travel)} getting around`,
   ].filter(Boolean);
@@ -418,7 +422,7 @@ function Day({
         <View style={[css.row, { justifyContent: "space-between" }]}>
           <View>
             <Text style={[css.h2, { color, marginBottom: 3 }]}>Day {index + 1}</Text>
-            <Text style={css.mut}>{list.length ? facts.join("  •  ") : "A free day"}</Text>
+            <Text style={css.mut}>{sentence(facts, "  •  ")}</Text>
           </View>
           <View style={{ alignItems: "flex-end" }}>
             <Text style={[css.bold, { fontSize: 13 }]}>{dayLabel(brief.startDate, index)}</Text>

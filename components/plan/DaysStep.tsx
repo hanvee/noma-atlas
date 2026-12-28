@@ -2,13 +2,22 @@
 
 import { Fragment, useState, type CSSProperties, type KeyboardEvent } from "react";
 import { Toy } from "@/components/toys/Toy";
-import { arrange, baseOfDays, bestPosition, capacity, moveStop } from "@/lib/plan/arrange";
 import {
+  arrange,
+  baseOfDays,
+  bestPosition,
+  capacities,
+  capacity,
+  moveStop,
+} from "@/lib/plan/arrange";
+import {
+  arrivalLabel,
   dayLabel,
   formatCost,
   formatDuration,
   formatTime,
   isOverfull,
+  sentence,
   travelMinutes,
   type Visit,
 } from "@/lib/plan/schedule";
@@ -33,7 +42,7 @@ export function DaysStep({ onPlay }: { onPlay: (day: number) => void }) {
   const [hop, setHop] = useState<Hop | null>(null);
   const spare = plan.spare.map((id) => byId[id]).filter(Boolean);
   const dayBases = baseOfDays(bases, brief.days);
-  const perDay = capacity(brief.pace);
+  const fits = capacities(brief);
 
   const { dragging, target, start } = useStopDrag((id, goal) => move(id, goal));
 
@@ -197,6 +206,7 @@ export function DaysStep({ onPlay }: { onPlay: (day: number) => void }) {
           const facts = [
             bases.length > 1 && bases[dayBases[i]].name,
             dayLabel(brief.startDate, i),
+            arrivalLabel(brief, i),
             visit.length && `${formatTime(visit[0].start)} to ${formatTime(visit.at(-1)!.end)}`,
             travel && `${formatDuration(travel)} travel`,
           ].filter(Boolean);
@@ -209,7 +219,9 @@ export function DaysStep({ onPlay }: { onPlay: (day: number) => void }) {
             >
               <header>
                 <h2>Day {i + 1}</h2>
-                <small className="mut num">{facts.join(", ") || "Free day"}</small>
+                <small className="mut num">
+                  {sentence([...facts, !visit.length && "free day"])}
+                </small>
                 {visit.length > 0 && (
                   <button
                     type="button"
@@ -220,9 +232,12 @@ export function DaysStep({ onPlay }: { onPlay: (day: number) => void }) {
                     <PlayIcon />
                   </button>
                 )}
-                {isOverfull(visit, perDay) && (
+                {isOverfull(visit, fits[i]) && (
                   <p className="warn">
-                    Full for a {brief.pace.toLowerCase()} pace. Move a stop if it feels rushed.
+                    {fits[i] < capacity(brief.pace)
+                      ? `Full after arriving at ${brief.arrival}.`
+                      : `Full for a ${brief.pace.toLowerCase()} pace.`}{" "}
+                    Move a stop if it feels rushed.
                   </p>
                 )}
               </header>

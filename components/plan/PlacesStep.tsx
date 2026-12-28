@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Toy } from "@/components/toys/Toy";
-import { arrange, capacity } from "@/lib/plan/arrange";
+import { arrange, baseOfDays, capacities } from "@/lib/plan/arrange";
 import type { Category } from "@/lib/plan/schema";
 import { tripName } from "@/lib/plan/trip";
 import { AddPlace } from "./AddPlace";
@@ -97,12 +97,17 @@ export function PlacesStep() {
   }, [wide, sheet, setHot]);
 
   function pickForMe() {
+    const fits = capacities(draft.brief);
+    const dayBases = baseOfDays(draft.bases, draft.brief.days);
     const { days } = arrange(stops, draft.brief, draft.bases);
     // The list is in the AI's order of preference, so take a mix from the top of each city.
     const picked = new Set<string>();
-    draft.bases.forEach((base, i) => {
+    draft.bases.forEach((_, i) => {
       const local = stops.filter((stop) => stop.base === i);
-      const room = Math.min(local.length, base.days * capacity(draft.brief.pace));
+      const room = Math.min(
+        local.length,
+        fits.reduce((sum, stops, day) => sum + (dayBases[day] === i ? stops : 0), 0),
+      );
       const meals = local.filter((stop) => stop.category === "food").slice(0, Math.ceil(room / 4));
       const rest = local.filter((stop) => stop.category !== "food").slice(0, room - meals.length);
       [...meals, ...rest].forEach((stop) => picked.add(stop.id));

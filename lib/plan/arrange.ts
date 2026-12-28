@@ -1,3 +1,4 @@
+import { dayShare, dayStart, isEveningStart, isMorningOver } from "./schedule";
 import type { Base, Brief, Stop } from "./schema";
 import { straightLineKm } from "./travel";
 
@@ -5,6 +6,18 @@ const PER_DAY: Record<Brief["pace"], number> = { Relaxed: 3, Balanced: 4, Packed
 
 export function capacity(pace: Brief["pace"]) {
   return PER_DAY[pace];
+}
+
+type Shape = Pick<Brief, "days" | "pace"> & Partial<Pick<Brief, "arrival">>;
+
+/** Stops that fit in each day. Day 1 holds fewer when the traveller arrives later. */
+export function capacities(brief: Shape): number[] {
+  const full = capacity(brief.pace);
+  return Array.from({ length: brief.days }, (_, day) => {
+    const fits = Math.round(full * dayShare(dayStart(brief, day)));
+    // A one-day trip always keeps room for something.
+    return brief.days === 1 ? Math.max(1, fits) : fits;
+  });
 }
 
 export type Arrangement = { days: string[][]; spare: string[] };
@@ -19,6 +32,7 @@ export function baseOfDays(bases: Base[], days: number): number[] {
 /** Makes the bases' days add up to the trip length, keeping their proportions roughly intact. */
 export function fitBases<T extends { days: number }>(bases: T[], days: number): T[] {
   const fitted = bases.slice(0, days).map((base) => ({ ...base, days: Math.max(1, base.days) }));
+  if (!fitted.length) return fitted;
   const total = () => fitted.reduce((sum, base) => sum + base.days, 0);
   while (total() > days) {
     fitted.reduce((a, b) => (b.days > a.days ? b : a)).days -= 1;
@@ -46,8 +60,16 @@ const awkwardness = (day: Stop[]) =>
   Math.max(0, count(day, isFood) - 1) * 2 +
   Math.max(0, count(day, isEvening) - 1) * 4;
 
-function groupByDistance(stops: Stop[], dayCount: number, perDay: number) {
-  const days: Stop[][] = Array.from({ length: dayCount }, () => []);
+/** Places at the wrong time for a day that starts late, such as a sunrise walk after lunch. */
+const mistimed = (day: Stop[], start: number) =>
+  (isMorningOver(start) ? count(day, (stop) => stop.when === "morning") : 0) * 12 +
+  (isEveningStart(start) ? count(day, (stop) => !isEvening(stop) && !isFood(stop)) : 0) * 12;
+
+type Room = { fits: number; start: number };
+
+function groupByDistance(stops: Stop[], rooms: Room[]) {
+  const days: Stop[][] = rooms.map(() => []);
+  const dayCount = rooms.length;
   if (!stops.length || !dayCount) return { days, spare: stops };
 
   // Seed each day with stops that are far from each other.
@@ -68,8 +90,8 @@ function groupByDistance(stops: Stop[], dayCount: number, perDay: number) {
   while (left.length) {
     let best: { km: number; stop: Stop; day: Stop[] } | null = null;
     for (const stop of left) {
-      for (const day of days) {
-        if (!day.length || day.length >= perDay) continue;
+      for (const [i, day] of days.entries()) {
+        if (!day.length || day.length >= rooms[i].fits) continue;
         const km = nearest(stop, day);
         if (!best || km < best.km) best = { km, stop, day };
       }
@@ -83,14 +105,19 @@ function groupByDistance(stops: Stop[], dayCount: number, perDay: number) {
   // Swap pairs between days while that makes both days tidier.
   for (let round = 0, improved = true; improved && round < 20; round += 1) {
     improved = false;
-    for (const a of days) {
-      for (const b of days) {
+    for (const [d, a] of days.entries()) {
+      for (const [e, b] of days.entries()) {
         if (a === b) continue;
+        const score = () =>
+          awkwardness(a) +
+          awkwardness(b) +
+          mistimed(a, rooms[d].start) +
+          mistimed(b, rooms[e].start);
         for (let i = 0; i < a.length; i += 1) {
           for (let j = 0; j < b.length; j += 1) {
-            const before = awkwardness(a) + awkwardness(b);
+            const before = score();
             [a[i], b[j]] = [b[j], a[i]];
-            if (awkwardness(a) + awkwardness(b) < before - 0.01) improved = true;
+            if (score() < before - 0.01) improved = true;
             else [a[i], b[j]] = [b[j], a[i]];
           }
         }
@@ -124,23 +151,18 @@ export function orderDay(day: Stop[]): Stop[] {
 }
 
 /** Sorts kept stops into days. Stops stay in their own city; what doesn't fit is returned as spare. */
-export function arrange(
-  stops: Stop[],
-  brief: Pick<Brief, "days" | "pace">,
-  bases: Base[],
-): Arrangement {
-  const perDay = capacity(brief.pace);
+export function arrange(stops: Stop[], brief: Shape, bases: Base[]): Arrangement {
+  const fits = capacities(brief);
   const dayBases = baseOfDays(bases, brief.days);
   const days: string[][] = Array.from({ length: brief.days }, () => []);
   const spare: string[] = [];
 
   const known = new Set(dayBases);
   for (const base of known) {
-    const dayIndexes = dayBases.flatMap((b, day) => (b === base ? [day] : []));
+    const dayIndexes = dayBases.flatMap((b, day) => (b === base && fits[day] > 0 ? [day] : []));
     const grouped = groupByDistance(
       stops.filter((stop) => stop.base === base),
-      dayIndexes.length,
-      perDay,
+      dayIndexes.map((day) => ({ fits: fits[day], start: dayStart(brief, day) })),
     );
     grouped.days.forEach((day, i) => {
       days[dayIndexes[i]] = orderDay(day).map((stop) => stop.id);
@@ -164,22 +186,18 @@ export function reconcile(plan: Arrangement, keptIds: string[], dayCount: number
 }
 
 /** Like reconcile, but gives newly kept stops a day in their own city when one has room. */
-export function settle(
-  plan: Arrangement,
-  stops: Stop[],
-  brief: Pick<Brief, "days" | "pace">,
-  bases: Base[],
-): Arrangement {
+export function settle(plan: Arrangement, stops: Stop[], brief: Shape, bases: Base[]): Arrangement {
   const byId = new Map(stops.map((stop) => [stop.id, stop]));
   const known = new Set([...plan.days.flat(), ...plan.spare]);
   const dayBases = baseOfDays(bases, brief.days);
+  const fits = capacities(brief);
   const next = reconcile(plan, [...byId.keys()], brief.days);
   for (const id of [...next.spare]) {
     const stop = byId.get(id);
     if (!stop || known.has(id)) continue;
     let best: { day: number; km: number } | null = null;
     next.days.forEach((day, i) => {
-      if (dayBases[i] !== stop.base || day.length >= capacity(brief.pace)) return;
+      if (dayBases[i] !== stop.base || day.length >= fits[i]) return;
       const km = Math.min(20, ...day.map((other) => straightLineKm(byId.get(other)!, stop)));
       if (!best || km < best.km) best = { day: i, km };
     });

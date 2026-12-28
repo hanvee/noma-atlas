@@ -4,10 +4,12 @@ import { Fragment, useState, type CSSProperties } from "react";
 import { Toy } from "@/components/toys/Toy";
 import { baseOfDays } from "@/lib/plan/arrange";
 import {
+  arrivalLabel,
   dayLabel,
   formatCost,
   formatDuration,
   formatTime,
+  sentence,
   travelMinutes,
 } from "@/lib/plan/schedule";
 import type { Stop } from "@/lib/plan/schema";
@@ -96,6 +98,7 @@ export function TripStep({
         const facts = [
           bases.length > 1 && bases[dayBases[i]].name,
           dayLabel(brief.startDate, i),
+          arrivalLabel(brief, i),
         ].filter(Boolean);
         return (
           <section
@@ -106,7 +109,7 @@ export function TripStep({
           >
             <header>
               <h2>
-                Day {i + 1} {facts.length > 0 && <small>{facts.join(", ")}</small>}
+                Day {i + 1} {facts.length > 0 && <small>{sentence(facts)}</small>}
               </h2>
               {list.length > 0 && (
                 <button

@@ -1,11 +1,13 @@
 import {
   changesResponseSchema,
-  ideasResponseSchema,
+  cityEventSchema,
   locateResponseSchema,
   photoResponseSchema,
   routesResponseSchema,
   suggestionEventSchema,
+  type Area,
   type Brief,
+  type City,
   type Base,
   type RoutesRequest,
   type Photo,
@@ -45,9 +47,6 @@ async function read<T extends z.ZodType>(response: Response, schema: T): Promise
 export const messageOf = (error: unknown) =>
   error instanceof RequestError ? error.message : "Something went wrong. Try again.";
 
-export const fetchIdeas = async (brief: Brief) =>
-  (await read(await post("/api/plan/ideas", { brief }), ideasResponseSchema)).ideas;
-
 export const fetchChanges = async (body: {
   request: string;
   brief: Brief;
@@ -58,13 +57,17 @@ export const fetchChanges = async (body: {
 export const fetchLegs = async (request: RoutesRequest) =>
   (await read(await post("/api/routes", request), routesResponseSchema)).legs;
 
-/** Calls `onStop` for every place as soon as it has been found on the map. */
-export async function streamSuggestions(
-  body: SuggestionsRequest,
-  onStop: (stop: Stop) => void,
+type StreamEvent = { type: "done" } | { type: "error"; message: string } | { type: string };
+
+/** Hands over each line of an answer as soon as it arrives. */
+async function readEvents<T extends StreamEvent>(
+  path: string,
+  body: unknown,
+  schema: z.ZodType<T>,
+  onEvent: (event: T) => void,
   signal: AbortSignal,
 ) {
-  const response = await post("/api/plan/suggestions", body, signal);
+  const response = await post(path, body, signal);
   if (!response.body) throw new RequestError(ODD);
   const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
   let buffer = "";
@@ -79,15 +82,48 @@ export async function streamSuggestions(
     const lines = buffer.split("\n");
     buffer = lines.pop() ?? "";
     for (const line of lines.filter(Boolean)) {
-      const event = suggestionEventSchema.safeParse(JSON.parse(line));
-      if (!event.success) continue;
-      if (event.data.type === "stop") onStop(event.data.stop);
-      if (event.data.type === "error") throw new RequestError(event.data.message);
-      if (event.data.type === "done") finished = true;
+      const { data } = schema.safeParse(JSON.parse(line));
+      if (!data) continue;
+      if (data.type === "error" && "message" in data) throw new RequestError(data.message);
+      if (data.type === "done") finished = true;
+      else onEvent(data);
     }
   }
   if (!finished) throw new RequestError("The search stopped early. Try again.");
 }
+
+/** Calls `onStop` for every place as soon as it has been found on the map. */
+export const streamSuggestions = (
+  body: SuggestionsRequest,
+  onStop: (stop: Stop) => void,
+  signal: AbortSignal,
+) =>
+  readEvents(
+    "/api/plan/suggestions",
+    body,
+    suggestionEventSchema,
+    (event) => event.type === "stop" && onStop(event.stop),
+    signal,
+  );
+
+/** Calls `onCity` for every city as soon as it has been found on the map. */
+export const streamCities = (
+  body: {
+    brief: Brief;
+    area: Pick<Area, "name" | "country" | "countryCode">;
+    count: number;
+    exclude: string[];
+  },
+  onCity: (city: City) => void,
+  signal: AbortSignal,
+) =>
+  readEvents(
+    "/api/plan/cities",
+    body,
+    cityEventSchema,
+    (event) => event.type === "city" && onCity(event.city),
+    signal,
+  );
 
 const photos = new Map<string, Promise<Photo | null>>();
 

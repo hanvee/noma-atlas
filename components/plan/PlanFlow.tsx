@@ -13,11 +13,11 @@ import {
   type PointerEvent,
 } from "react";
 import { Toy } from "@/components/toys/Toy";
-import { capacity } from "@/lib/plan/arrange";
 import type { Draft } from "@/lib/plan/draft";
 import { curve } from "@/lib/plan/lines";
 import { formatCost, formatDuration, formatTime } from "@/lib/plan/schedule";
-import { basesKey, dayColor, shortTravelLabel, tripText } from "@/lib/plan/trip";
+import { cityChoices } from "@/lib/plan/route";
+import { dayColor, listNames, plural, shortTravelLabel, tripText } from "@/lib/plan/trip";
 import { BasicsStep } from "./BasicsStep";
 import { DaysStep } from "./DaysStep";
 import { Dialog } from "./Dialog";
@@ -27,11 +27,13 @@ import { MotionButton } from "./MotionButton";
 import { confetti, enter } from "./motion";
 import { PlaceLink } from "./PlaceLink";
 import { PlacesStep } from "./PlacesStep";
+import { RouteStep } from "./RouteStep";
 import type { MapHandle, MapPin, MapRoute } from "./PlannerMap";
 import { TripStep } from "./TripStep";
 import {
   PlannerProvider,
   STEPS,
+  roomFor,
   usePlannerState,
   type Planner,
   type Sheet,
@@ -41,6 +43,7 @@ import {
 const PlannerMap = dynamic(() => import("./PlannerMap"), { ssr: false });
 const NAMES: Record<Step, string> = {
   basics: "Basics",
+  route: "Route",
   places: "Places",
   days: "Days",
   trip: "Trip",
@@ -48,7 +51,9 @@ const NAMES: Record<Step, string> = {
 const BAR = 76;
 
 function StepNav({ planner }: { planner: Planner }) {
-  const { step, can, go, calm } = planner;
+  const { draft, step, can, go, calm } = planner;
+  // Choosing cities is only a step for trips to a country or region.
+  const steps = STEPS.filter((name) => name !== "route" || draft.area);
   return (
     <header className="nav">
       <NextLink href="/" aria-label="Noma Atlas home">
@@ -56,13 +61,13 @@ function StepNav({ planner }: { planner: Planner }) {
         <span className="wideonly">Noma Atlas</span>
       </NextLink>
       <nav className="steps" aria-label="Planning steps">
-        {STEPS.map((name, i) => (
+        {steps.map((name, i) => (
           <button
             key={name}
             type="button"
             disabled={!can(name)}
             aria-current={name === step ? "step" : undefined}
-            className={i < STEPS.indexOf(step) ? "done" : ""}
+            className={i < steps.indexOf(step) ? "done" : ""}
             aria-label={`Step ${i + 1}, ${NAMES[name]}`}
             onClick={() => name !== step && go(name)}
           >
@@ -85,59 +90,63 @@ function BottomBar({
   onPlay: () => void;
   onExport: () => void;
 }) {
-  const { draft, step, can, go, kept, wide, playing, ideas, findIdeas } = planner;
-  const { brief, bases, surprise } = draft;
+  const { draft, step, can, go, kept, wide, playing } = planner;
+  const { brief, bases } = draft;
+
+  const had = draft.placesFor.split("|");
+  const replaces =
+    draft.stops.length > 0 && bases.some((base) => !had.includes(base.name))
+      ? `This replaces your ${listNames(had)} places.`
+      : "";
 
   if (step === "basics") {
-    const wantsIdeas = !bases.length && (surprise || brief.destination !== "");
-    const busy = ideas.status === "busy";
-    const replaces =
-      bases.length > 0 && draft.stops.length > 0 && draft.placesFor !== basesKey(bases)
-        ? `This replaces your ${draft.placesFor.split("|").join(" and ")} places.`
-        : "";
-    const hint = busy
-      ? "Looking for ideas"
-      : wantsIdeas
-        ? draft.ideas.length
-          ? "Pick one of the ideas first."
-          : "Get three trips to choose from."
-        : bases.length
-          ? replaces || "Next, choose places you like."
-          : "Choose where to go first.";
+    const area = draft.area;
+    const hint = area
+      ? `Next, choose your cities in ${area.name}.`
+      : bases.length
+        ? replaces || "Next, choose places you like."
+        : "Choose where to go first.";
     return (
       <div className="bar" role="region" aria-label="Next step">
         <span className="grow hint mut">{hint}</span>
-        {wantsIdeas && !draft.ideas.length ? (
-          <button
-            type="button"
-            className="btn"
-            disabled={busy}
-            onClick={() => {
-              void findIdeas();
-              document.querySelector(".ideabox")?.scrollIntoView({
-                behavior: planner.calm ? "auto" : "smooth",
-                block: "center",
-              });
-            }}
-          >
-            Show ideas
-          </button>
-        ) : (
-          <button
-            type="button"
-            className="btn"
-            disabled={!can("places")}
-            onClick={() => go("places")}
-          >
-            Find places
-          </button>
-        )}
+        <button
+          type="button"
+          className="btn"
+          disabled={!area && !can("places")}
+          onClick={() => go(area ? "route" : "places")}
+        >
+          {area ? "Choose cities" : "Find places"}
+        </button>
+      </div>
+    );
+  }
+
+  if (step === "route") {
+    const plan = bases.map((base) => `${base.name} ${plural(base.days, "day")}`).join(", ");
+    return (
+      <div className="bar" role="region" aria-label="Next step">
+        <span className="grow hint">
+          {plan ? (
+            <b className="num block">{plan}</b>
+          ) : (
+            <span className="mut">Choose a city first.</span>
+          )}
+          {replaces && <span className="mut">{replaces}</span>}
+        </span>
+        <button
+          type="button"
+          className="btn"
+          disabled={!can("places")}
+          onClick={() => go("places")}
+        >
+          Find places
+        </button>
       </div>
     );
   }
 
   if (step === "places") {
-    const target = brief.days * capacity(brief.pace);
+    const target = roomFor(brief);
     const fits =
       kept.length < target
         ? `, about ${target} fits`
@@ -303,13 +312,31 @@ export function PlanFlow({ initial, token }: { initial: Draft; token: string | u
   }, [step]);
 
   const pins = useMemo((): MapPin[] => {
-    const point = ({ id, name, lng, lat, toy }: (typeof draft.stops)[number]) => ({
+    const point = ({
+      id,
+      name,
+      lng,
+      lat,
+      toy,
+    }: Omit<MapPin, "label" | "color" | "badge" | "maybe">) => ({
       id,
       name,
       lng,
       lat,
       toy,
     });
+    if (step === "route") {
+      return cityChoices(draft.cities, draft.bases).map((city) => {
+        const at = draft.bases.findIndex((base) => base.id === city.id);
+        return {
+          ...point(city),
+          maybe: at < 0,
+          color: at < 0 ? "#5d6878" : dayColor(at),
+          badge: at < 0 ? "" : String(at + 1),
+          label: at < 0 ? `Suggested: ${city.name}` : `City ${at + 1}: ${city.name}`,
+        };
+      });
+    }
     if (step === "places") {
       return draft.stops
         .filter((stop) => draft.marks[stop.id] !== "skip")
@@ -353,6 +380,22 @@ export function PlanFlow({ initial, token }: { initial: Draft; token: string | u
 
   const routes = useMemo((): MapRoute[] => {
     if (step === "places") return [];
+    if (step === "route") {
+      const { bases } = draft;
+      if (bases.length < 2) return [];
+      return [
+        {
+          day: 0,
+          color: "#181d27",
+          legs: bases.slice(1).map((base, i) => ({
+            mode: "far",
+            line: curve(bases[i], base, bases[i]),
+            label: "",
+            seconds: 1,
+          })),
+        },
+      ];
+    }
     return days.flatMap((list, d) => {
       if ((day !== null && day !== d) || list.length < 2) return [];
       const middle = {
@@ -375,7 +418,7 @@ export function PlanFlow({ initial, token }: { initial: Draft; token: string | u
         },
       ];
     });
-  }, [days, day, legFor, step]);
+  }, [draft, days, day, legFor, step]);
 
   const stopPlay = useCallback(() => {
     run.current += 1;
@@ -458,23 +501,30 @@ export function PlanFlow({ initial, token }: { initial: Draft; token: string | u
     }
   }
 
-  const base = draft.bases[0];
+  const onRoute = step === "route";
+  const planning = step === "days" || step === "trip";
+  const { area } = draft;
+  const center: { lng: number; lat: number } =
+    onRoute && area
+      ? { lng: area.lng ?? draft.cities[0]?.lng ?? 0, lat: area.lat ?? draft.cities[0]?.lat ?? 20 }
+      : (draft.bases[0] ?? { lng: 0, lat: 20 });
   const loading = step === "places" && planner.search.status === "busy" && draft.stops.length > 0;
   const frame = [
     step,
     day,
-    step === "places"
-      ? loading
-        ? "loading"
-        : draft.stops.length
-      : JSON.stringify(draft.plan?.days),
+    onRoute
+      ? draft.cities.length
+      : step === "places"
+        ? loading
+          ? "loading"
+          : draft.stops.length
+        : JSON.stringify(draft.plan?.days),
     playing ? "" : sheet === "peek" ? "peek" : "",
   ].join("|");
   const open = hot && !wide ? undefined : planner.byId[hot ?? ""];
   const openDay = days.findIndex((list) => list.some((stop) => stop.id === hot));
   const openVisit = visits[openDay]?.find((visit) => visit.stop.id === hot);
-  const canPlay =
-    step !== "places" && (day === null ? days.some((d) => d.length) : days[day]?.length > 0);
+  const canPlay = planning && (day === null ? days.some((d) => d.length) : days[day]?.length > 0);
 
   return (
     <PlannerProvider value={planner}>
@@ -491,15 +541,17 @@ export function PlanFlow({ initial, token }: { initial: Draft; token: string | u
             hidden={!onMapStep}
             data-s={sheet}
             data-step={step}
-            data-all={step !== "places" && day === null ? "" : undefined}
+            data-all={planning && day === null ? "" : undefined}
             style={{ "--sh": `${height}px` } as CSSProperties}
           >
             <section className="mapw" aria-label="Trip map">
-              {token && !mapError && base && onMapStep ? (
+              {token && !mapError && onMapStep ? (
                 <PlannerMap
                   ref={map}
                   token={token}
-                  center={base}
+                  key={onRoute ? "country" : "city"}
+                  country={onRoute}
+                  center={center}
                   pins={pins}
                   routes={routes}
                   frame={frame}
@@ -509,7 +561,7 @@ export function PlanFlow({ initial, token }: { initial: Draft; token: string | u
                     if (sheet === "peek" && !playing) setSheet("half");
                     requestAnimationFrame(() => reveal(id));
                   }}
-                  showLegLabels={step !== "places" && day !== null}
+                  showLegLabels={planning && day !== null}
                   traveling={playing !== null}
                   grouping={!wide && (step === "places" || day === null)}
                   wide={wide}
@@ -528,7 +580,7 @@ export function PlanFlow({ initial, token }: { initial: Draft; token: string | u
                 </div>
               )}
               <div className="haze" aria-hidden />
-              {step !== "places" && days.length > 1 && (
+              {planning && days.length > 1 && (
                 <div className="mapdays" role="group" aria-label="Show on map">
                   {[null, ...days.keys()].map((d) => (
                     <button
@@ -571,7 +623,7 @@ export function PlanFlow({ initial, token }: { initial: Draft; token: string | u
                     </button>
                     <button
                       type="button"
-                      aria-label="Show every stop"
+                      aria-label={onRoute ? "Show every city" : "Show every stop"}
                       onClick={() => map.current?.fit()}
                     >
                       <FrameIcon />
@@ -606,6 +658,7 @@ export function PlanFlow({ initial, token }: { initial: Draft; token: string | u
                 <i />
               </button>
               <section className="list" aria-label={NAMES[step]}>
+                {step === "route" && <RouteStep />}
                 {step === "places" && <PlacesStep />}
                 {step === "days" && <DaysStep onPlay={play} />}
                 {step === "trip" && <TripStep onPlay={play} onExport={() => setExporting(true)} />}
@@ -613,7 +666,11 @@ export function PlanFlow({ initial, token }: { initial: Draft; token: string | u
             </div>
           </div>
         </main>
-        <BottomBar planner={planner} onPlay={() => play(null)} onExport={() => setExporting(true)} />
+        <BottomBar
+          planner={planner}
+          onPlay={() => play(null)}
+          onExport={() => setExporting(true)}
+        />
         <div className="toast" role="status" hidden={!toastState}>
           {toastState && (
             <>
